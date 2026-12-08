@@ -1,0 +1,13 @@
+ 'use client';
+import { useEffect, useState } from 'react';
+import { ArrowUpRight, Search } from 'lucide-react';
+import { serviceGroups } from '@/lib/catalog';
+import type { Service } from '@/lib/service-store';
+export default function ServiceBrowser(){
+ const [services,setServices]=useState<Service[]>([]),[loading,setLoading]=useState(true),[error,setError]=useState(''),[category,setCategory]=useState('All'),[query,setQuery]=useState('');
+ async function load(){setLoading(true);setError('');try{const r=await fetch('/api/platform?view=catalog');const data=await r.json() as {services:Service[];error?:string};if(!r.ok)throw new Error(data.error||'Services could not load.');setServices(data.services.filter(s=>!s.hidden));}catch(e){setError(e instanceof Error?e.message:'Services could not load.');}finally{setLoading(false);}}
+ useEffect(()=>{setCategory(new URLSearchParams(location.search).get('category')||'All');void load();},[]);
+ const categories=['All',...serviceGroups.map(g=>g.name),...Array.from(new Set(services.map(s=>s.category))).filter(c=>!serviceGroups.some(g=>g.name===c))];
+ const rows=services.filter(s=>(category==='All'||s.category===category)&&(s.title+' '+s.description).toLowerCase().includes(query.trim().toLowerCase()));
+ return <><div className="service-tools"><div className="category-buttons" aria-label="Filter services">{categories.map(c=><button key={c} aria-pressed={category===c} onClick={()=>{setCategory(c);const u=new URL(location.href);if(c==='All')u.searchParams.delete('category');else u.searchParams.set('category',c);history.replaceState(null,'',u);}}>{c}</button>)}</div><label className="search"><Search size={17}/><input aria-label="Search services" placeholder="Find your service" value={query} onChange={e=>setQuery(e.target.value)}/></label></div>{loading?<p role="status" className="catalog-status">Loading services…</p>:error?<div className="catalog-status" role="alert"><p>{error}</p><button className="btn dark" onClick={()=>void load()}>Try again</button></div>:rows.length?<><p className="results-count" aria-live="polite">{rows.length} services to explore</p><div className="premium-service-grid">{rows.map((s,i)=><article className="premium-service-card" key={s.id}><div className="service-card-top"><span>{s.category}</span><span>{String(i+1).padStart(2,'0')}</span></div><h2>{s.title}</h2><p>{s.description}</p><a href={'/services/'+encodeURIComponent(s.id)}>Explore scope & deliverables <ArrowUpRight size={20}/></a></article>)}</div></>:<div className="catalog-status"><h2>No matching services.</h2><p>Try another keyword or explore all our services.</p><button className="btn dark" onClick={()=>{setCategory('All');setQuery('');}}>Reset filters</button></div>}</>;
+}

@@ -1,0 +1,3 @@
+import { env } from 'cloudflare:workers';
+import {user,owned,one,fail,AppError} from '@/lib/server';
+export async function GET(req:Request,{params}:{params:Promise<{id:string}>}){try{const u=await user();const {id}=await params;const f=await one('SELECT * FROM files WHERE id=?',id);if(!f)throw new AppError('File not found.',404);await owned('projects',f.project_id,u);const obj=await env.BUCKET?.get(f.id);if(!obj)throw new AppError('File is unavailable.',404);return new Response(obj.body,{headers:{'Content-Type':'application/octet-stream','Content-Disposition':`attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});}catch(e){return fail(e);}}
