@@ -1,3 +1,6 @@
+import { limitNetwork } from '@/lib/rate-limit';
+import { readBytes } from '@/lib/request-body';
+import { fail } from '@/lib/server';
 import { env } from "cloudflare:workers";
 import { SignJWT } from "jose";
 
@@ -30,6 +33,13 @@ export async function POST(request: Request) {
             { error: "Invalid request origin." },
             { status: 403 }
         );
+    }
+
+    try {
+        await limitNetwork(request, 'CHALLENGE');
+        await readBytes(request, 32 * 1024);
+    } catch (error) {
+        return fail(error);
     }
 
     const nonce = crypto.randomUUID();

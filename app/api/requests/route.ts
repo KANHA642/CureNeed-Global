@@ -1,3 +1,4 @@
+import { limitUser } from '@/lib/rate-limit';
 import { all, AppError, fail, json, user } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
@@ -6,7 +7,7 @@ const statuses = ['new', 'reviewing', 'quoted', 'accepted', 'declined', 'cancell
 
 export async function GET(request: Request) {
   try {
-    const account = await user();
+    const account = await user(); await limitUser(account, 'CRM');
     const params = new URL(request.url).searchParams;
     const query = (params.get('q') || '').trim();
     const status = params.get('status') || '';
@@ -19,6 +20,7 @@ export async function GET(request: Request) {
     if (!isAdmin) { where.push('r.user_id=?'); args.push(account.id); }
     if (status) { where.push('r.status=?'); args.push(status); }
     if (query) {
+      await limitUser(account, 'SEARCH');
       const fields = ['r.title', 'r.service', ...(isAdmin ? ['u.name', 'u.email'] : [])];
       where.push('(' + fields.map(field => `instr(lower(${field}),lower(?))>0`).join(' OR ') + ')');
       args.push(...fields.map(() => query));

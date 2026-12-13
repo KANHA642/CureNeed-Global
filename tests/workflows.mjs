@@ -1,3 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { NextRequest } from 'next/server.js';
+import { actions, expectedBindings } from './approved-policies.mjs';
+import { networkDefines, ratelimits } from '../lib/rate-policies.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync,mkdirSync,rmSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -11,8 +15,14 @@ const statement=(query,args=[])=>({bind(...a){return statement(query,a)},async f
 const blobs=new Map();
 globalThis.__testEnv={DB:{prepare:statement,async batch(stmts){sql.exec('BEGIN');try{const out=[];for(const s of stmts)out.push(await s.run());sql.exec('COMMIT');return out}catch(e){sql.exec('ROLLBACK');throw e}}},BUCKET:{async put(k,v){blobs.set(k,v)},async get(k){return blobs.has(k)?{body:blobs.get(k)}:null},async delete(k){blobs.delete(k)}}};
 globalThis.__identity=null;
-const dir='.sites-runtime/workflow-tests';mkdirSync(dir,{recursive:true});
-await esbuild.build({entryPoints:{requests:'app/api/requests/route.ts',platform:'app/api/platform/route.ts',upload:'app/api/files/route.ts',download:'app/api/files/[id]/route.ts',checkout:'app/api/checkout/route.ts',webhook:'app/api/payments/webhook/route.ts',draft:'lib/enquiry-draft.ts',returnPath:'lib/return-path.ts',session:'lib/auth-session.ts'},bundle:true,platform:'node',format:'esm',outdir:dir,plugins:[{name:'test-adapters',setup(b){b.onResolve({filter:/^cloudflare:workers$/},()=>({path:'env',namespace:'mock'}));b.onResolve({filter:/chatgpt-auth$/},()=>({path:'auth',namespace:'mock'}));b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:a.path==='env'?'export const env=globalThis.__testEnv;':'export async function getChatGPTUser(){return globalThis.__identity}',loader:'js'}));}}]});
+const scope = globalThis.__identityScope = new AsyncLocalStorage();
+assert.deepEqual(ratelimits, expectedBindings);
+const dir='.sites-runtime/workflow-tests-'+crypto.randomUUID();mkdirSync(dir,{recursive:true});
+const options = {external:['next/server.js'],alias:{'next/server':'next/server.js'},entryPoints:{logout:'app/api/auth/logout/route.ts',feedback:'app/portal/workspace-feedback.ts',challenge:'app/api/auth/challenge/route.ts',google:'app/api/auth/google/route.ts',requests:'app/api/requests/route.ts',platform:'app/api/platform/route.ts',upload:'app/api/files/route.ts',download:'app/api/files/[id]/route.ts',checkout:'app/api/checkout/route.ts',webhook:'app/api/payments/webhook/route.ts',draft:'lib/enquiry-draft.ts',returnPath:'lib/return-path.ts',session:'lib/auth-session.ts'},bundle:true,platform:'node',format:'esm',outdir:dir,plugins:[{name:'test-adapters',setup(b){b.onResolve({filter:/^cloudflare:workers$/},()=>({path:'env',namespace:'mock'}));b.onResolve({filter:/chatgpt-auth$/},()=>({path:'auth',namespace:'mock'}));b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:a.path==='env'?'export const env=globalThis.__testEnv;':'export async function getChatGPTUser(){return globalThis.__identityScope.getStore() ?? globalThis.__identity}',loader:'js'}));}}]};
+await esbuild.build({...options, define: {...networkDefines({command:'build'}), 'import.meta.env.DEV':'true'}});
+await esbuild.build({...options, entryPoints:{devChallenge:'app/api/auth/challenge/route.ts'},
+  define: networkDefines({command:'serve',isPreview:false})});
+assert.equal(networkDefines({command:'serve',isPreview:true}).__CURENEED_DEV_SERVER__, 'false');
 const platform=await import('../'+dir+'/platform.js');const upload=await import('../'+dir+'/upload.js');const download=await import('../'+dir+'/download.js');
 const identities={owner:{userId:'owner',email:'kanhaiya.25161119@kiet.edu',fullName:'Kanhaiya Pal'},alice:{userId:'alice',email:'alice@example.test',fullName:'Alice Test'},bob:{userId:'bob',email:'bob@example.test',fullName:'Bob Test'}};
 const as=n=>{globalThis.__identity=identities[n]||null};
@@ -130,5 +140,233 @@ as('alice');const summaryResponse=await platform.GET(new Request('https://test.l
 sql.exec(readFileSync('drizzle/0002_enquiry_pagination.sql','utf8'));
 const plan=sql.prepare("EXPLAIN QUERY PLAN SELECT id FROM requests WHERE user_id=? AND status=? ORDER BY created DESC,id DESC LIMIT 21").all('alice','new');assert.ok(plan.some(row=>row.detail.includes('requests_user_status_created_id')));
 console.log('PASS: 53-record cursor traversal, tied timestamps, role isolation, filters, literal search, invalid cursors, exact summary counts and indexed ordering.');
+
+const challenge = await import('../'+dir+'/challenge.js');
+const google = await import('../'+dir+'/google.js');
+const bindings = globalThis.__testEnv;
+bindings.GOOGLE_CLIENT_ID = 'local-test';
+bindings.AUTH_SESSION_SECRET = 'a'.repeat(64);
+const localPost = body => new Request('https://test.local/', {
+  method: 'POST', headers: {origin:'https://test.local', 'content-length':'1'}, body,
+});
+for (const [route, size] of [[challenge,32768], [google,32768], [checkout,4096], [webhook,1048576]]) {
+  assert.equal((await route.POST(localPost('é'.repeat(size/2)+'!'))).status, 413);
+}
+assert.equal((await challenge.POST(localPost(' '.repeat(32768)))).status, 200);
+
+function assertRetry(response, status) {
+  assert.equal(response.status, status);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('retry-after'), status === 429 ? '60' : '30');
+}
+bindings.RATE_LIMIT_ENABLED = 'true';
+const dashboard = () => platform.GET(new Request('https://test.local/api/platform'));
+assertRetry(await dashboard(), 503);
+bindings.RL_DASHBOARD = {limit:async () => { throw Error('offline'); }};
+assertRetry(await dashboard(), 503);
+bindings.RL_DASHBOARD = {limit:async () => ({})};
+assertRetry(await dashboard(), 503);
+const keys = [];
+const deny = {limit:async ({key}) => {keys.push(key); return {success:false};}};
+bindings.RL_CHALLENGE = deny;
+const network = () => challenge.POST(new Request('https://test.local/', {
+  method:'POST', headers:{origin:'https://test.local','x-forwarded-for':'192.0.2.2','cf-connecting-ip':'192.0.2.1'},
+}));
+bindings.RATE_LIMIT_HMAC_SECRET = 'b'.repeat(32);
+assertRetry(await network(),503);
+bindings.RATE_LIMIT_TRUST_CF = 'true';
+assertRetry(await challenge.POST(localPost('')),503);
+assert.equal(keys.length,0);
+assertRetry(await network(),429);
+assert.match(keys.pop(),/^network:[a-f0-9]{64}$/);
+const allow = {limit:async ({key}) => {keys.push(key); return {success:true};}};
+bindings.RL_ADMIN = allow;
+bindings.RL_SENSITIVE = deny;
+await post({action:'userRole'},403);
+assert.equal(keys.length,0);
+as('owner');
+await post({action:'userRole'},429);
+assert.deepEqual(keys.splice(0), ['user:owner','user:owner']);
+as('alice');
+bindings.RL_CRM = allow;
+bindings.RL_SEARCH = deny;
+await requestPage({q:'   '});
+await requestPage({q:'Pagination test', cursor:scoped.nextCursor},429);
+assert.deepEqual(keys.splice(0),Array(3).fill('user:alice'));
+bindings.RL_SEARCH = allow;
+assert.ok((await requestPage({q:'Pagination test', cursor:scoped.nextCursor})).requests.length);
+bindings.RL_ENQUIRY = deny;
+const count = () => sql.prepare('SELECT count(*) n FROM requests').get().n;
+const originalCount = count();
+for (const extra of [{}, {engagement:'focused',requestKey:'synthetic-intent-1234'}]) {
+  assertRetry(await platform.POST(localPost(JSON.stringify({action:'request',service:'website',title:'Test',description:'Synthetic brief',...extra}))),429);
+}
+assert.equal(count(),originalCount);
+const raw = Buffer.from('\uFEFF{ "type": "test.é" }\r\n');
+const sig = Buffer.from(await crypto.subtle.sign('HMAC',key,Buffer.concat([Buffer.from(timestamp+'.'),raw]))).toString('hex');
+const header = 't='+timestamp+',v1='+sig;
+assert.equal((await hook(raw,header)).status,200);
+assert.equal((await hook(raw.subarray(3),header)).status,400);
+bindings.RATE_LIMIT_ENABLED = 'false';
+assert.equal((await dashboard()).status,200);
+console.log('PASS: bounded auth, checkout and webhook, trusted ingress gate, retry headers, admin ordering, CRM retry, shared enquiry denial, exact signed bytes and rollback.');
+
+const logout = await import('../'+dir+'/logout.js');
+const devChallenge = await import('../'+dir+'/devChallenge.js');
+const feedback = await import('../'+dir+'/feedback.js');
+const {restoreBrief, storeBrief, reconcileService} = await import('../'+dir+'/draft.js');
+const defaults = new URLSearchParams('service=website&engagement=ongoing');
+let stored;
+assert.equal(storeBrief(draft, value => { stored = value; }),true);
+const restored = restoreBrief(defaults, () => stored);
+for (const field of ['service','engagement','title','description','budget','requestKey']) {
+  assert.equal(restored.draft[field], draft[field]);
+}
+const blocked = () => { throw Error('storage blocked'); };
+assert.equal(storeBrief(restored.draft, blocked),false);
+assert.equal(restoreBrief(defaults,blocked).storage,false);
+assert.equal(restoreBrief(defaults,blocked).draft.service,'website');
+assert.equal(restored.draft.requestKey,draft.requestKey);
+const edited = {...restored.draft, engagement:'complete', title:'Edited while offline'};
+assert.equal(reconcileService(edited,[{id:edited.service}]),edited);
+assert.deepEqual(reconcileService(edited,[]),{...edited,service:''});
+assert.equal(feedback.downloadMessage({URL:'about:blank'}),'');
+let warnings = [];
+let writes = 0;
+const savedResult = await feedback.saveAndRefresh(
+  async () => { writes++; return 'saved'; },
+  async () => { throw Error('Retry in 30 seconds.'); },
+  message => warnings.push(message)
+);
+assert.equal(savedResult,'saved');
+await assert.rejects(feedback.saveAndRefresh(
+  async () => { throw Error('429'); }, () => assert.fail('unexpected refresh'), () => assert.fail('unexpected warning')
+),/429/);
+assert.equal(writes,1);
+assert.match(warnings[0], /Saved,.*30 seconds/);
+console.log('PASS: draft selection priority, key and storage failure, refresh warning after save (logic only).');
+
+const challengeReq = headers => new Request('https://test.local/', {
+  method:'POST', headers:{origin:'https://test.local',...headers}
+});
+bindings.RATE_LIMIT_ENABLED = 'true';
+bindings.RATE_LIMIT_TRUST_CF = 'false';
+keys.length = 0;
+assertRetry(await devChallenge.POST(challengeReq({})),429);
+assert.deepEqual(keys.splice(0),['dev:local']);
+assertRetry(await challenge.POST(challengeReq({})),503);
+bindings.RATE_LIMIT_TRUST_CF = 'true';
+for (const ip of ['', 'invalid', '192.0.2.1, 192.0.2.2', '999.1.1.1']) {
+  assertRetry(await challenge.POST(challengeReq({'cf-connecting-ip':ip, 'x-forwarded-for':'192.0.2.3'})),503);
+}
+assert.equal(keys.length,0);
+bindings.RL_EXCHANGE = deny;
+const exchange = new NextRequest('https://test.local/api/auth/google', {
+  method:'POST', headers:{origin:'https://test.local','cf-connecting-ip':'192.0.2.1',cookie:'cureneed_google_challenge=synthetic'},body:'{}',
+});
+const refused = await google.POST(exchange);
+assertRetry(refused,429);
+assert.equal(refused.headers.has('set-cookie'),false);
+assert.equal(exchange.cookies.get('cureneed_google_challenge').value,'synthetic');
+const signedOut = await logout.POST(challengeReq({}));
+assert.equal(signedOut.status,303);
+assert.match(signedOut.headers.get('set-cookie'),/Max-Age=0/i);
+assert.equal((await hook(raw,header)).status,200);
+console.log('PASS: build vs dev server identity, invalid ingress, Google challenge retention, logout and webhook exemptions.');
+
+const routeActions = [...readFileSync('app/api/platform/route.ts','utf8').matchAll(/case\s+['"]([^'"]+)['"]\s*:/g)].map(m => m[1]);
+assert.deepEqual(routeActions.sort(),Object.keys(actions).sort());
+const snapshot = () => sql.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all()
+  .map(({name}) => [name, sql.prepare('SELECT * FROM "' + name + '"').all()]);
+const beforeRejected = snapshot();
+const initialBlobs = [...blobs];
+const calls = [];
+let stopAt;
+for (const {name} of expectedBindings) {
+  bindings[name] = {limit:async ({key}) => {
+    calls.push([name,key]);
+    return {success: name !== stopAt};
+  }};
+}
+for (const [action,policies] of Object.entries(actions)) {
+  for (const identity of ['alice','owner']) {
+    as(identity);
+    const required = identity === 'owner' && policies[0] === 'SUPPORT' ? ['ADMIN_SUPPORT'] : policies;
+    const forbidden = identity !== 'owner' && policies[0] === 'ADMIN';
+    stopAt = 'RL_' + required.at(-1);
+    await post({action},forbidden ? 403 : 429);
+    assert.deepEqual(calls.splice(0),forbidden ? [] : required.map(p => ['RL_'+p,'user:'+identity]),action);
+  }
+}
+stopAt = 'RL_ADMIN';
+as('owner');
+await post({action:'recordPayment'},429);
+assert.deepEqual(calls.splice(0),[['RL_ADMIN','user:owner']]);
+as('alice');
+stopAt = 'RL_CATALOG';
+assertRetry(await platform.GET(new Request('https://test.local/api/platform?view=catalog',{headers:{'cf-connecting-ip':'192.0.2.1'}})),429);
+assert.equal(calls.pop()[0],stopAt);
+stopAt = 'RL_CHECKOUT';
+assertRetry(await checkout.POST(checkoutRequest()),429);
+stopAt = 'RL_UPLOAD';
+assertRetry(await upload.POST(localPost('')),429);
+stopAt = 'RL_DOWNLOAD';
+const fileRequest = () => download.GET(new Request('https://test.local/api/files/'+fileId+'?target=workspace'), {params:Promise.resolve({id:fileId})});
+for (const status of [429,503]) {
+  if (status === 503) delete bindings.RL_DOWNLOAD;
+  const result = await fileRequest();
+  assertRetry(result,status);
+  assert.match(result.headers.get('content-type'),/^text\/plain/);
+  const message = feedback.downloadMessage({URL:'https://test.local/',contentType:'text/plain',body:{textContent:await result.text()}});
+  assert.match(message,status === 429 ? /one minute/ : /30 seconds/);
+}
+assert.deepEqual(calls.splice(0),['RL_CHECKOUT','RL_UPLOAD','RL_DOWNLOAD'].map(name => [name,'user:alice']));
+bindings.RL_DOWNLOAD = allow;
+const attachment = await fileRequest();
+assert.match(attachment.headers.get('content-disposition'),/attachment;.*brief.txt/);
+assert.equal(await attachment.text(),'test document');
+assert.deepEqual(snapshot(),beforeRejected);
+assert.deepEqual([...blobs],initialBlobs);
+console.log('PASS: exhaustive action/role contract, ordered additional limits, attachment and plain-text errors, unchanged SQLite tables and storage.');
+
+const remaining = new Map([['user:alice',1],['user:bob',1]]);
+bindings.RL_CRM = {limit:async ({key}) => {
+  const left = remaining.get(key) ?? 0;
+  remaining.set(key,left-1);
+  return {success:left>0};
+}};
+const browse = () => requestApi.GET(new Request('https://test.local/api/requests'));
+const summaryOnly = () => platform.GET(new Request('https://test.local/api/platform?requests=summary'));
+assert.equal((await dashboard()).status,200);
+assertRetry(await browse(),429);
+assert.equal((await summaryOnly()).status,200);
+as('bob');
+assert.equal((await browse()).status,200);
+assertRetry(await dashboard(),429);
+for (const userId of ['alice','bob']) remaining.set('user:'+userId,2);
+await Promise.all(['alice','bob'].map(identity => scope.run(identities[identity],async () => {
+  const results = await Promise.all([browse(),dashboard(),browse(),dashboard()]);
+  assert.deepEqual(results.map(r => r.status).sort(),[200,200,429,429]);
+  for (const result of results.filter(r => r.ok)) {
+    assert.ok((await result.json()).requests.every(row => row.user_id === identity));
+  }
+})));
+console.log('PASS: bidirectional shared CRM quota, compact summary exemption and concurrent per-account route isolation.');
+
+bindings.RATE_LIMIT_ENABLED = 'false';
+as('alice');
+for (const [handler,size,expected] of [
+  [platform,98304,400], [checkout,4096,400], [challenge,32768,200], [webhook,1048576,400],
+]) {
+  const body = '{}'.padEnd(size);
+  assert.equal((await handler.POST(localPost(body))).status,expected);
+  assert.equal((await handler.POST(localPost(body+' '))).status,413);
+}
+for (const size of [32768,32769]) {
+  const req = new NextRequest('https://test.local/',{method:'POST',headers:{origin:'https://test.local'},body:'{}'.padEnd(size)});
+  assert.equal((await google.POST(req)).status,size === 32768 ? 401 : 413);
+}
+assert.equal((await browse()).status,200);
+console.log('PASS: exact and one-byte-over limits on all five handlers with enforcement disabled.');
 
 sql.close();rmSync(dir,{recursive:true,force:true});

@@ -1,3 +1,4 @@
+import { limitUser } from '@/lib/rate-limit';
 import { readJsonObject } from '@/lib/request-body';
 import { env } from "cloudflare:workers";
 import {
@@ -37,7 +38,7 @@ export async function POST(request: Request) {
             throw new AppError("Invalid request origin.", 403);
         }
 
-        const currentUser = await user();
+        const currentUser = await user(); await limitUser(currentUser, 'CHECKOUT');
 
         if (
             config.PAYMENTS_ENABLED !== "true" ||

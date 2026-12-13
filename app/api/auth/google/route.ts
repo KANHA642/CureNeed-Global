@@ -1,3 +1,6 @@
+import { limitNetwork } from '@/lib/rate-limit';
+import { readJsonObject } from '@/lib/request-body';
+import { fail, run } from '@/lib/server';
 import { env } from "cloudflare:workers";
 import { NextRequest, NextResponse } from "next/server";
 import { jwtVerify } from "jose";
@@ -7,7 +10,6 @@ import {
     SESSION_COOKIE,
     SESSION_MAX_AGE,
 } from "@/lib/auth-session";
-import { run } from "@/lib/server";
 
 type AuthEnv = {
     GOOGLE_CLIENT_ID?: string;
@@ -38,6 +40,14 @@ export async function POST(request: NextRequest) {
             { error: "Invalid request origin." },
             { status: 403 }
         );
+    }
+
+    let body: unknown;
+    try {
+        await limitNetwork(request, 'EXCHANGE');
+        body = await readJsonObject(request, 32 * 1024);
+    } catch (error) {
+        return fail(error);
     }
 
     const secure = new URL(origin).protocol === "https:";
@@ -83,7 +93,6 @@ export async function POST(request: NextRequest) {
             return reply({ error: "Invalid login challenge." }, 401);
         }
 
-        const body: unknown = await request.json();
 
         if (!body || typeof body !== "object" || !("credential" in body) || typeof body.credential !== "string") {
             return reply({ error: "Google credential is missing." }, 400);

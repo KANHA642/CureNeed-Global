@@ -9,3 +9,30 @@ export function decodeDraft(raw: string | null): EnquiryDraft | null {
   return d;
  } catch { return null; }
 }
+
+export function restoreBrief(params: URLSearchParams, read = () => sessionStorage.getItem(DRAFT_KEY)) {
+  let saved: EnquiryDraft | null = null;
+  let storage = true;
+  try { saved = decodeDraft(read()); } catch { storage = false; }
+  const engagement = [saved?.engagement, params.get('engagement')].find(
+    value => value === 'focused' || value === 'complete' || value === 'ongoing'
+  ) || 'focused';
+  const draft: EnquiryDraft = {
+    title: saved?.title ?? '', budget: saved?.budget ?? '', description: saved?.description ?? '',
+    service: saved?.service ?? params.get('service') ?? '', engagement,
+    requestKey: saved?.requestKey ?? crypto.randomUUID(), updatedAt: Date.now(),
+  };
+  return { draft, storage };
+}
+
+export function storeBrief(draft: EnquiryDraft, write = (raw: string) => sessionStorage.setItem(DRAFT_KEY, raw)) {
+  try {
+    write(JSON.stringify(draft));
+    return true;
+  } catch { return false; }
+}
+
+// Catalogue retries must reconcile the current edits, never re-read URL defaults.
+export function reconcileService(draft: EnquiryDraft, services: readonly {id: string}[]) {
+  return services.some(service => service.id === draft.service) ? draft : {...draft, service: ''};
+}

@@ -2,7 +2,20 @@
 @import 'tw-animate-css';
 
 @source "./";
-@source "../components";
+@source "../components/ui/button.tsx";
+@source "../components/ui/checkbox.tsx";
+@source "../components/ui/dialog.tsx";
+@source "../components/ui/input.tsx";
+@source "../components/ui/progress.tsx";
+@source "../components/ui/select.tsx";
+@source "../components/ui/separator.tsx";
+@source "../components/ui/sheet.tsx";
+@source "../components/ui/sidebar.tsx";
+@source "../components/ui/skeleton.tsx";
+@source "../components/ui/sonner.tsx";
+@source "../components/ui/table.tsx";
+@source "../components/ui/tabs.tsx";
+@source "../components/ui/tooltip.tsx";
 @source "../hooks";
 @source "../lib";
 @custom-variant dark (&:is(.dark *));
@@ -41,6 +54,8 @@
 }
 
 :root {
+    --sage-label: #56654e;
+    --slate-label: #50627b;
     --background: #f5f7fa;
     --foreground: #15263d;
     --card: #fff;
@@ -187,7 +202,7 @@ small,
     font-size: 12px;
     letter-spacing: 1.7px;
     font-weight: 600;
-    color: #66786b
+    color: var(--sage-label)
 }
 
 .brand {
@@ -678,6 +693,7 @@ small,
     flex: 1
 }
 
+.card-body h2,
 .card-body h3 {
     margin: 13px 0;
     font-size: 24px
@@ -843,7 +859,7 @@ small,
     justify-content: space-between;
     gap: 15px;
     font-size: 13px;
-    color: #78859a
+    color: var(--slate-label)
 }
 
 .workspace-top strong {
@@ -1011,7 +1027,7 @@ small,
     display: inline-flex;
     align-items: center;
     background: #edf1f5;
-    color: #61748b;
+    color: var(--slate-label);
     border: 1px solid #dde4ec;
     font-size: 11px;
     font-weight: 600;
@@ -1045,7 +1061,7 @@ small,
 .status.open {
     background: #fff4df;
     border-color: #f2e4c5;
-    color: #92702d
+    color: #826123
 }
 
 .status.declined,
@@ -1065,6 +1081,7 @@ small,
     gap: 12px
 }
 
+.empty-state h2,
 .empty-state h3 {
     font-size: 19px;
     color: #34485e
@@ -1099,7 +1116,7 @@ small,
 
 .meta {
     font-size: 12px;
-    color: #76869a;
+    color: var(--slate-label);
     display: flex;
     gap: 12px;
     flex-wrap: wrap;
@@ -1253,7 +1270,7 @@ small,
 .notice p {
     font-size: 14px;
     margin-top: 5px;
-    color: #687d61
+    color: var(--sage-label)
 }
 
 .small-notice {
@@ -1537,7 +1554,7 @@ small,
 .workspace-footer {
     padding: 24px 36px;
     font-size: 12px;
-    color: #8995a7;
+    color: var(--slate-label);
     display: flex;
     justify-content: space-between
 }
@@ -1962,5 +1979,23 @@ small,
     .contact-section {
         grid-template-columns: 1fr;
         gap: 30px
+    }
+}
+.workspace-main :is(button, a, [data-slot="table-container"], h1):focus-visible,
+.edit-dialog button:focus-visible {
+    outline: 3px solid #42652c;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px white;
+}
+
+.invoice-scroll-help {
+    display: none;
+}
+
+@media (max-width: 767px) {
+    .invoice-scroll-help {
+        display: block;
+        margin: 12px 0;
+        font-size: 14px;
     }
 }
