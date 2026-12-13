@@ -369,4 +369,17 @@ for (const size of [32768,32769]) {
 assert.equal((await browse()).status,200);
 console.log('PASS: exact and one-byte-over limits on all five handlers with enforcement disabled.');
 
+// Exercise the actual portal intent factory without mounting a browser.
+await esbuild.build({
+  entryPoints:['app/portal/portal-client.tsx'], bundle:true, packages:'external',
+  platform:'node', format:'cjs', outfile:dir+'/portal.cjs', loader:{'.css':'empty'},
+});
+const {createWorkspace} = require(path.resolve(dir,'portal.cjs'));
+const {testEnquiries} = await import('./enquiry-spam.mjs');
+await testEnquiries({
+  bindings, sql, post, as, assertRetry, createWorkspace,
+  send: body => platform.POST(localPost(JSON.stringify(body))),
+  draftTools:{storeBrief,restoreBrief},
+});
+
 sql.close();rmSync(dir,{recursive:true,force:true});

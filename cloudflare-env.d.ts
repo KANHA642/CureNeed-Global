@@ -1,6 +1,7 @@
 type WorkerRateBindings = import('./lib/rate-policies').RateBindings;
 declare namespace Cloudflare {
   interface Env extends WorkerRateBindings {
+    ENQUIRY_SPAM_PROTECTION_ENABLED?: string;
     RATE_LIMIT_ENABLED?: string;
     RATE_LIMIT_TRUST_CF?: string;
     RATE_LIMIT_HMAC_SECRET?: string;

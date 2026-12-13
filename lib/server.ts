@@ -19,9 +19,11 @@ export function amount(v:any){if(!Number.isSafeInteger(v)||v<0||v>100000000)thro
 export function date(v:any){if(v===''||v==null)return '';const s=text(v,10);if(!/^\d{4}-\d{2}-\d{2}$/.test(s)||Number.isNaN(Date.parse(s)))throw new AppError('Enter a valid date.');return s;}
 export function auditStatement(u:any,action:string,target:string){return stmt('INSERT INTO audit (id,user_id,action,target,created) VALUES (?,?,?,?,?)',uid(),u.id,action,target,now());}
 export function mutationOrigin(req:Request){const origin=req.headers.get('origin');if(!origin||origin!==new URL(req.url).origin)throw new AppError('Invalid request origin.',403);}
-export function fail(e:any){
+export function fail(e:unknown){
  if(e instanceof AppError && e.retryAfter) return Response.json({error:e.message},{
    status:e.status,headers:{'Cache-Control':'no-store','Retry-After':String(e.retryAfter)}
  });
- console.error('Platform request failed',e instanceof AppError?e.message:e);return Response.json({error:e instanceof AppError?e.message:'Something went wrong. Your changes may not have been saved. Please refresh and try again.'},{status:e instanceof AppError?e.status:503,headers:{'Cache-Control':'no-store'}});}
+ // Adapter exceptions may contain bound parameters. Log only a bounded category.
+ console.error('Platform request failed', e instanceof AppError ? e.status : 'internal');
+ return Response.json({error:e instanceof AppError?e.message:'Something went wrong. Your changes may not have been saved. Please refresh and try again.'},{status:e instanceof AppError?e.status:503,headers:{'Cache-Control':'no-store'}});}
 export function json(data:any){return Response.json(data,{headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});}

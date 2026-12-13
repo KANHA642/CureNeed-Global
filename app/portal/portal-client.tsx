@@ -1,4 +1,5 @@
 'use client';
+import { requestId } from '@/lib/request-key';
 import { downloadMessage, saveAndRefresh } from './workspace-feedback';
 import RequestBrowser from './request-browser';
 import { serviceCategories } from '@/lib/catalog';
@@ -20,6 +21,101 @@ function Pick({ value, onChange, options, label: caption }: { value: string; onC
 type Field = { key: string; label: string; type?: string; options?: any[]; required?: boolean; max?: number; help?: string };
 function EditForm({ fields, initial, onSubmit, submit = 'Save changes', busy = false }: { fields: Field[]; initial?: any; onSubmit: (v: any) => Promise<any>; submit?: string; busy?: boolean }) { const [v, setV] = useState<any>(initial || {}); const [err, setErr] = useState(''); const [saving, setSaving] = useState(false); return <form className="edit-form" onSubmit={async e => { e.preventDefault(); setErr(''); setSaving(true); try { await onSubmit(v) } catch (e: any) { setErr(e.message) } finally { setSaving(false) } }}>{fields.map(f => <div className="field" key={f.key}>{f.type !== 'checkbox' && <label htmlFor={'field-' + f.key}>{f.label}{f.required !== false && <span> *</span>}</label>}{f.type === 'select' ? <Pick value={v[f.key] || ''} onChange={s => setV({ ...v, [f.key]: s })} options={f.options || []} label={f.label} /> : f.type === 'textarea' ? <textarea id={'field-' + f.key} value={v[f.key] || ''} required={f.required !== false} maxLength={f.max || 5000} rows={5} onChange={e => setV({ ...v, [f.key]: e.target.value })} /> : f.type === 'checkbox' ? <label className="check-label"><Checkbox checked={!!v[f.key]} onCheckedChange={s => setV({ ...v, [f.key]: s === true })} />{f.label}</label> : <input id={'field-' + f.key} type={f.type || 'text'} value={v[f.key] ?? ''} required={f.required !== false} maxLength={f.max || 200} min={f.type === 'number' ? 0 : undefined} step={f.type === 'number' ? '0.01' : undefined} onChange={e => setV({ ...v, [f.key]: e.target.value })} />} {f.help && <small className="muted">{f.help}</small>}</div>)}{err && <p className="form-error" role="alert">{err}</p>}<button disabled={saving || busy} className="btn dark" type="submit">{saving ? 'Saving…' : submit}</button></form> }
 const f = (key: string, label: string, type = 'text', extra: any = {}): Field => ({ key, label, type, ...extra });
+type Summary = { user: { id: string } };
+const uncertain = 'We could not confirm your request. Please retry.';
+
+async function confirmEnquiry(response: Response, account: string, key: string) {
+    const body: unknown = await response.json().catch(() => null);
+    if (!response.ok) {
+        const message = body && typeof body === 'object' && 'error' in body && body.error;
+        throw new Error(typeof message === 'string' ? message : 'Request failed.');
+    }
+    // Comparing the exact digest checks the format and the intended account and key.
+    if (!body || typeof body !== 'object' || !('ok' in body) || body.ok !== true ||
+        !('id' in body) || typeof body.id !== 'string' || body.id !== await requestId(account, key)) {
+        throw new Error(uncertain);
+    }
+    return { id: body.id };
+}
+
+export function createWorkspace(effects: {
+    load: () => Promise<Summary>;
+    apply: (data: Summary) => void;
+    changed: () => void;
+    error: (message: string) => void;
+    saved: (key: string, refreshFailed: boolean) => void;
+}) {
+    let account: string | undefined;
+    let active: string | undefined;
+    let revision = 0;
+    let mounted = true;
+
+    function stop() {
+        mounted = false;
+        active = undefined;
+        revision++;
+    }
+
+    // Order every summary read, including those triggered by unrelated mutations.
+    async function refresh(key?: string, initial = false) {
+        if (!mounted || (key && active !== key)) return;
+        const read = ++revision;
+        const current = () => mounted && read === revision && (!key || active === key);
+        try {
+            const data = await effects.load();
+            if (!current()) return;
+            if (account !== undefined && account !== data.user.id) {
+                stop();
+                effects.changed();
+                return;
+            }
+            account = data.user.id;
+            effects.apply(data);
+        } catch (error) {
+            if (!current()) return;
+            if (initial) effects.error(error instanceof Error ? error.message : 'Could not load your workspace.');
+            else throw error;
+        }
+    }
+
+    function open(expectedAccountId: string, send: (payload: unknown) => Promise<Response>) {
+        const requestKey = crypto.randomUUID();
+        active = requestKey;
+        const owns = () => mounted && active === requestKey && account === expectedAccountId;
+        async function submit(values: Record<string, string>) {
+            if (!owns()) throw new Error('Please reopen this request.');
+            const response = await send({ ...values, action: 'request', expectedAccountId, requestKey });
+            // A session or account conflict invalidates reads started under the prior session.
+            if (owns() && (response.status === 401 || response.status === 409)) revision++;
+            const result = await confirmEnquiry(response, expectedAccountId, requestKey);
+            // Dismissal never undoes persistence. The next workspace read can discover the save.
+            if (owns()) {
+                let failed = false;
+                try { await refresh(requestKey); } catch { failed = true; }
+                if (owns()) {
+                    active = undefined;
+                    effects.saved(requestKey, failed);
+                }
+            }
+            return result;
+        }
+        let pending: ReturnType<typeof submit> | undefined;
+        return {
+            requestKey,
+            submit(values: Record<string, string>) {
+                pending ??= submit(values).finally(() => { pending = undefined; });
+                return pending;
+            },
+        };
+    }
+
+    return {
+        open, refresh, stop,
+        dismiss() { active = undefined; },
+        start() { mounted = true; return refresh(undefined, true); },
+    };
+}
+
 export default function Portal() {
     const [data, setData] = useState<any>(null), [error, setError] = useState(''), [view, setView] = useState('overview'), [selected, setSelected] = useState(''), [modal, setModal] = useState<any>(null), [query, setQuery] = useState(''), [lessons, setLessons] = useState<any[]>([]), [lessonError, setLessonError] = useState(''), [lessonLoading, setLessonLoading] = useState(false), [busy, setBusy] = useState(false), [adminTab, setAdminTab] = useState('requests');
     const opener = useRef<HTMLButtonElement | null>(null);
@@ -62,15 +158,36 @@ export default function Portal() {
             toast.error(e instanceof Error ? e.message : 'Upload failed.');
         } finally { setBusy(false) }
     }
-    async function refresh() { const r = await fetch('/api/platform?requests=summary'); const d: any = await r.json(); if (!r.ok) throw new Error(d.error || 'Could not load your workspace.'); setData(d); setRequestRevision(n => n + 1); setError(''); return d; }
-    useEffect(() => { const p = new URLSearchParams(location.search); const v = p.get('view'); if (v && [...navigation.map(n => n[0]), 'admin'].includes(v as any)) setView(v); if (p.get('course')) setSelected(p.get('course')!); refresh().catch(e => setError(e.message)); }, []);
-    async function api(payload: any) { const r = await fetch('/api/platform', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); const d: any = await r.json(); if (!r.ok) throw new Error(d.error || 'Request failed.'); return d; }
+    const [workspace] = useState(() => createWorkspace({
+        async load() {
+            const r = await fetch('/api/platform?requests=summary');
+            const d = await r.json() as Summary & { error?: string };
+            if (!r.ok) throw new Error(d.error || 'Could not load your workspace.');
+            return d;
+        },
+        apply(d) { setData(d); setRequestRevision(n => n + 1); setError(''); },
+        changed() { setData(null); setModal(null); location.reload(); },
+        error: setError,
+        saved(key, failed) {
+            setModal((current: typeof modal) => current?.initial?.requestKey === key ? null : current);
+            if (failed) toast.warning('Saved, but the workspace could not refresh. Please refresh the page shortly.');
+            else toast.success('Changes saved.');
+        },
+    }));
+    useEffect(() => { const p = new URLSearchParams(location.search); const v = p.get('view'); if (v && [...navigation.map(n => n[0]), 'admin'].includes(v as any)) setView(v); if (p.get('course')) setSelected(p.get('course')!);
+        void workspace.start();
+        return workspace.stop;
+    }, [workspace]);
+    function post(payload: unknown) {
+        return fetch('/api/platform', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    }
+    async function api(payload: unknown) { const r = await post(payload); const d: any = await r.json(); if (!r.ok) throw new Error(d.error || 'Request failed.'); return d; }
     function withRefresh<T>(submit: () => Promise<T>) {
-        return saveAndRefresh(submit, refresh, message => toast.warning(message));
+        return saveAndRefresh(submit, workspace.refresh, message => toast.warning(message));
     }
     async function save(payload: unknown) {
         const result = await withRefresh(() => api(payload));
-        setModal(null);
+        setModal((current: typeof modal) => current?.initial?.requestKey ? current : null);
         toast.success(result.message || 'Changes saved.');
         return result;
     }
@@ -80,7 +197,13 @@ export default function Portal() {
     useEffect(() => { if (view === 'learning' && selected && data && (data.user.role === 'admin' || data.enrollments.some((e: any) => e.course_id === selected && e.user_id === data.user.id))) loadLessons(selected); }, [selected, view, data?.enrollments?.length]);
     const isAdmin = data?.user.role === 'admin';
     const showForm = (title: string, description: string, fields: Field[], initial: any, onSubmit: (v: any) => Promise<any>, submit?: string) => setModal({ title, description, fields, initial, onSubmit, submit });
-    function requestForm(service?: string) { const opts = data.services.filter((s: any) => s.active).map((s: any) => ({ value: s.id, label: s.title })); showForm('Start something meaningful', 'Share your requirements. The team will review them and prepare a quotation.', [f('service', 'Service', 'select', { options: opts }), f('title', 'Project title'), f('description', 'What would you like to achieve?', 'textarea', { max: 5000 }), f('budget', 'Budget or timeline (optional)', 'text', { required: false })], { service: service || opts[0]?.value }, v => save({ action: 'request', ...v }), 'Submit request'); }
+    function requestForm(service?: string) {
+        const intent = workspace.open(data.user.id, post);
+        const opts = data.services.filter((s: any) => s.active).map((s: any) => ({ value: s.id, label: s.title }));
+        showForm('Start something meaningful', 'Share your requirements. The team will review them and prepare a quotation.', [f('service', 'Service', 'select', { options: opts }), f('title', 'Project title'), f('description', 'What would you like to achieve?', 'textarea', { max: 5000 }), f('budget', 'Budget or timeline (optional)', 'text', { required: false })], {
+            service: service || opts[0]?.value, requestKey: intent.requestKey,
+        }, intent.submit, 'Submit request');
+    }
     const matching = (rows: any[]) => rows.filter(r => JSON.stringify(r).toLowerCase().includes(query.toLowerCase()));
     function quoteForm(r: any) { showForm('Prepare quotation', r.title, [f('amount', 'Amount', 'number'), f('currency', 'Currency', 'select', { options: ['INR', 'USD', 'EUR', 'GBP'] }), f('quote', 'Scope, deliverables and terms', 'textarea')], { amount: r.amount ? r.amount / 100 : '', currency: r.currency || 'INR', quote: r.quote || '' }, v => save({ action: 'quote', id: r.id, ...v, amount: Math.round(Number(v.amount) * 100) }), 'Issue quotation'); }
     function serviceForm(s: any = {}) { showForm(s.id ? 'Edit service' : 'Add service', 'Services appear in the public catalogue when active.', [f('title', 'Service name'), f('category', 'Category', 'select', { options: serviceCategories }), f('description', 'Description', 'textarea', { max: 1500 }), f('active', 'Visible in the catalogue', 'checkbox')], { category: 'Research & Insights', active: true, ...s }, v => save({ action: 'service', ...v, id: s.id })); }
@@ -109,5 +232,5 @@ export default function Portal() {
         }} />
         <Sidebar className="portal-sidebar"><SidebarHeader><Brand /><div className="workspace-label">YOUR WORKSPACE</div></SidebarHeader><SidebarContent><SidebarMenu>{navigation.map(([key, title, Icon]) => <SidebarMenuItem key={key}><SidebarMenuButton isActive={view === key} onClick={() => go(key)}><Icon /><span>{isAdmin && key === 'projects' ? 'All projects' : title}</span></SidebarMenuButton></SidebarMenuItem>)}{isAdmin && <SidebarMenuItem><SidebarMenuButton isActive={view === 'admin'} onClick={() => go('admin')}><Settings2 /><span>Administration</span></SidebarMenuButton></SidebarMenuItem>}</SidebarMenu><div className="sidebar-help"><LifeBuoy size={23} /><strong>A little help goes a long way.</strong><a href="https://wa.me/916306927550" target="_blank" rel="noopener noreferrer">Talk to our team</a></div></SidebarContent><SidebarFooter><div className="sidebar-profile"><span className="avatar">{(data?.user.name || 'C').slice(0, 1).toUpperCase()}</span><div><strong>{data?.user.name || 'Your account'}</strong><small>{data?.user.role || 'Signing in'}</small></div><a aria-label="Sign out" href="/logout" target="_top"><LogOut size={18} /></a></div></SidebarFooter></Sidebar><SidebarInset><header className="workspace-top"><div className="row"><SidebarTrigger /><span>CureNeed / <strong>{title}</strong></span></div><a href="/" className="visit-site">Visit website <ExternalLink size={14} /></a></header><main className="workspace-main" onClickCapture={event => {
             if (event.target instanceof Element) opener.current = event.target.closest('button');
-        }}><div className="workspace-heading"><div><span className="eyebrow">{isAdmin ? 'ADMIN WORKSPACE' : 'YOUR WORKSPACE'}</span><h1 ref={heading} tabIndex={-1}>{view === 'overview' ? 'Hello, ' + (data?.user.name?.split(' ')[0]?.split('@')[0] || 'there') + '.' : title}</h1><p>{view === 'overview' ? 'Here’s where things stand. Let’s make your next move count.' : 'Everything you need, clearly organised.'}</p></div>{view === 'requests' && <button className="btn dark" onClick={() => requestForm(new URLSearchParams(location.search).get('service') || undefined)} disabled={!data}><Plus size={18} />New request</button>}</div>{!data && !error ? <div className="stack"><Skeleton className="h-64" /><div className="grid3">{[1, 2, 3].map(i => <Skeleton key={i} className="h-40" />)}</div></div> : error ? <div className="surface error-box" role="alert"><h3>We couldn’t load your workspace.</h3><p>{error}</p><button className="btn dark" onClick={() => refresh().catch(e => setError(e.message))}>Try again</button><a className="btn subtle" href="/login">Sign in</a></div> : <>{['projects', 'learning', 'invoices', 'support'].includes(view) && <div className="workspace-search"><label className="search"><Search size={17} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder={'Search ' + title.toLowerCase()} aria-label={'Search ' + title} /></label></div>}{view === 'overview' && renderOverview()}{view === 'requests' && <RequestBrowser revision={requestRevision} adminMode={isAdmin} renderRows={rows => renderRequestList({rows, adminMode: isAdmin})} />} {view === 'projects' && renderProjectList()}{view === 'learning' && renderLearning()}{view === 'invoices' && renderInvoiceList()}{view === 'support' && renderSupport()}{view === 'admin' && (isAdmin ? renderAdmin() : <Empty title="Administrator access required">Your account does not have permission to manage this area.</Empty>)}{view === 'profile' && <div className="surface panel profile-panel"><h3>Your profile</h3><p className="muted">Signed in as {data.user.email}. Your sign-in email is managed by your identity provider.</p><EditForm initial={data.user} fields={[f('name', 'Full name'), f('company', 'Company (optional)', 'text', { required: false }), f('phone', 'Phone (optional)', 'tel', { required: false }), ...(isAdmin ? [] : [f('role', 'Primary account type', 'select', { options: ['client', 'student'] })])]} onSubmit={v => save({ action: 'profile', ...v })} /></div>}</>}</main><footer className="workspace-footer">© 2026 CureNeed Global <a href="mailto:cureneedglobal@gmail.com">Contact support</a></footer></SidebarInset><Dialog open={!!modal} onOpenChange={open => { if (!open) setModal(null) }}><DialogContent className="edit-dialog" onCloseAutoFocus={restoreDialogFocus}><DialogHeader><DialogTitle>{modal?.title}</DialogTitle><DialogDescription>{modal?.description}</DialogDescription></DialogHeader>{modal?.fields && <EditForm key={modal.title} fields={modal.fields} initial={modal.initial} onSubmit={modal.onSubmit} submit={modal.submit} />} {modal?.confirm && <div className="button-row"><button className="btn dark" disabled={busy} onClick={modal.confirm}>{busy ? 'Saving…' : 'Confirm'}</button><button className="btn subtle" onClick={() => setModal(null)}>Cancel</button></div>}</DialogContent></Dialog></SidebarProvider>
+        }}><div className="workspace-heading"><div><span className="eyebrow">{isAdmin ? 'ADMIN WORKSPACE' : 'YOUR WORKSPACE'}</span><h1 ref={heading} tabIndex={-1}>{view === 'overview' ? 'Hello, ' + (data?.user.name?.split(' ')[0]?.split('@')[0] || 'there') + '.' : title}</h1><p>{view === 'overview' ? 'Here’s where things stand. Let’s make your next move count.' : 'Everything you need, clearly organised.'}</p></div>{view === 'requests' && <button className="btn dark" onClick={() => requestForm(new URLSearchParams(location.search).get('service') || undefined)} disabled={!data}><Plus size={18} />New request</button>}</div>{!data && !error ? <div className="stack"><Skeleton className="h-64" /><div className="grid3">{[1, 2, 3].map(i => <Skeleton key={i} className="h-40" />)}</div></div> : error ? <div className="surface error-box" role="alert"><h3>We couldn’t load your workspace.</h3><p>{error}</p><button className="btn dark" onClick={() => workspace.start()}>Try again</button><a className="btn subtle" href="/login">Sign in</a></div> : <>{['projects', 'learning', 'invoices', 'support'].includes(view) && <div className="workspace-search"><label className="search"><Search size={17} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder={'Search ' + title.toLowerCase()} aria-label={'Search ' + title} /></label></div>}{view === 'overview' && renderOverview()}{view === 'requests' && <RequestBrowser revision={requestRevision} adminMode={isAdmin} renderRows={rows => renderRequestList({rows, adminMode: isAdmin})} />} {view === 'projects' && renderProjectList()}{view === 'learning' && renderLearning()}{view === 'invoices' && renderInvoiceList()}{view === 'support' && renderSupport()}{view === 'admin' && (isAdmin ? renderAdmin() : <Empty title="Administrator access required">Your account does not have permission to manage this area.</Empty>)}{view === 'profile' && <div className="surface panel profile-panel"><h3>Your profile</h3><p className="muted">Signed in as {data.user.email}. Your sign-in email is managed by your identity provider.</p><EditForm initial={data.user} fields={[f('name', 'Full name'), f('company', 'Company (optional)', 'text', { required: false }), f('phone', 'Phone (optional)', 'tel', { required: false }), ...(isAdmin ? [] : [f('role', 'Primary account type', 'select', { options: ['client', 'student'] })])]} onSubmit={v => save({ action: 'profile', ...v })} /></div>}</>}</main><footer className="workspace-footer">© 2026 CureNeed Global <a href="mailto:cureneedglobal@gmail.com">Contact support</a></footer></SidebarInset><Dialog open={!!modal} onOpenChange={open => { if (!open) { workspace.dismiss(); setModal(null); } }}><DialogContent className="edit-dialog" onCloseAutoFocus={restoreDialogFocus}><DialogHeader><DialogTitle>{modal?.title}</DialogTitle><DialogDescription>{modal?.description}</DialogDescription></DialogHeader>{modal?.fields && <EditForm key={modal.initial?.requestKey ?? modal.title} fields={modal.fields} initial={modal.initial} onSubmit={modal.onSubmit} submit={modal.submit} />} {modal?.confirm && <div className="button-row"><button className="btn dark" disabled={busy} onClick={modal.confirm}>{busy ? 'Saving…' : 'Confirm'}</button><button className="btn subtle" onClick={() => setModal(null)}>Cancel</button></div>}</DialogContent></Dialog></SidebarProvider>
 }

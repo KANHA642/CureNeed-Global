@@ -1,3 +1,4 @@
+import { hasEnquiryContent, hasUnpairedSurrogate } from '@/lib/enquiry-spam';
 import { limitAction, limitNetwork, limitUser } from '@/lib/rate-limit';
 import { readJsonObject } from '@/lib/request-body';
 import { requestId } from '@/lib/request-key';
@@ -42,18 +43,42 @@ await limitAction(u, b.action);
 switch(b.action){
 case 'profile': {await run('UPDATE users SET name=?,company=?,phone=?,role=? WHERE id=?',text(b.name,100),text(b.company||'',150,0),text(b.phone||'',40,0),u.role==='admin'?'admin':choice(b.role,['client','student']),u.id);break;}
 case 'request': {
+ // A previous dialog must not submit under a replacement session.
+ if (b.expectedAccountId !== undefined && b.expectedAccountId !== u.id) {
+  throw new AppError('Your account changed. Refresh your workspace before submitting.', 409);
+ }
  const service=(await catalog()).find(s=>s.id===b.service&&s.active);
  if(!service)throw new AppError('Choose an available service.');
+ // Storage integrity applies even when optional content protection is off.
+ if (hasUnpairedSurrogate(b.title) || hasUnpairedSurrogate(b.description) || hasUnpairedSurrogate(b.budget)) {
+  throw new AppError('Your enquiry contains an unsupported text sequence. Please edit the affected text and try again.');
+ }
  const title=text(b.title,160), budget=text(b.budget||'',100,0);
- const description=(b.engagement ? 'Engagement: '+choice(b.engagement,['focused','complete','ongoing'])+'\n\n' : '')+text(b.description,b.engagement?4800:5000,10);
- let i=uid();
- if(b.requestKey!==undefined){const key=text(b.requestKey,80,16);if(!/^[a-zA-Z0-9-]+$/.test(key))throw new AppError('Invalid request key.');i=await requestId(u.id,key);}
- await db().batch([
-  stmt('INSERT INTO audit (id,user_id,action,target,created) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM requests WHERE id=?)',uid(),u.id,'Request submitted',i,now(),i),
-  stmt('INSERT OR IGNORE INTO requests (id,user_id,service,title,description,budget,created) VALUES (?,?,?,?,?,?,?)',i,u.id,service.title,title,description,budget,now())
- ]);
- const stored=await one('SELECT user_id,service,title,description,budget FROM requests WHERE id=?',i);
- if(!stored)throw new AppError('Could not save your request. Please retry.',503);
+ const prefix = b.engagement ? 'Engagement: '+choice(b.engagement,['focused','complete','ongoing'])+'\n\n' : '';
+ const message = text(b.description, b.engagement ? 4800 : 5000, 10);
+
+ let i = uid();
+ if (b.requestKey !== undefined) {
+  const key = text(b.requestKey, 80, 16);
+  if (!/^[a-zA-Z0-9-]+$/.test(key)) throw new AppError('Invalid request key.');
+  i = await requestId(u.id, key);
+ }
+ const lookup = 'SELECT user_id,service,title,description,budget FROM requests WHERE id=? AND user_id=?';
+ const blocked = env.ENQUIRY_SPAM_PROTECTION_ENABLED === 'true' && !hasEnquiryContent(message);
+ const description = prefix + message;
+ let stored: {user_id:string; service:string; title:string; description:string; budget:string} | null;
+ if (blocked) {
+  // Honour matching requests saved before enforcement, without writing a new audit.
+  stored = b.requestKey === undefined ? null : await one(lookup, i, u.id);
+  if (!stored) throw new AppError('Please describe your project using words or symbols we can read.');
+ } else {
+  await db().batch([
+   stmt('INSERT INTO audit (id,user_id,action,target,created) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM requests WHERE id=?)',uid(),u.id,'Request submitted',i,now(),i),
+   stmt('INSERT OR IGNORE INTO requests (id,user_id,service,title,description,budget,created) VALUES (?,?,?,?,?,?,?)',i,u.id,service.title,title,description,budget,now())
+  ]);
+  stored = await one(lookup, i, u.id);
+  if (!stored) throw new AppError('Could not save your request. Please retry.',503);
+ }
  if(stored.user_id!==u.id||stored.service!==service.title||stored.title!==title||stored.description!==description||stored.budget!==budget)throw new AppError('This brief was already submitted with different details. Check your workspace before starting a new request.',409);
  return json({ok:true,id:i});
 }
