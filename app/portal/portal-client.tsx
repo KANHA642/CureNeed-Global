@@ -1,5 +1,7 @@
 'use client';
-import { requestId } from '@/lib/request-key';
+import { confirmEnquiry, remember, forget, warning, uncertain } from '@/lib/enquiry-recovery';
+import { watchSession } from '@/lib/enquiry-draft';
+import Recovery from '../enquiry-recovery';
 import { downloadMessage, saveAndRefresh } from './workspace-feedback';
 import RequestBrowser from './request-browser';
 import { serviceCategories } from '@/lib/catalog';
@@ -22,23 +24,8 @@ type Field = { key: string; label: string; type?: string; options?: any[]; requi
 function EditForm({ fields, initial, onSubmit, submit = 'Save changes', busy = false }: { fields: Field[]; initial?: any; onSubmit: (v: any) => Promise<any>; submit?: string; busy?: boolean }) { const [v, setV] = useState<any>(initial || {}); const [err, setErr] = useState(''); const [saving, setSaving] = useState(false); return <form className="edit-form" onSubmit={async e => { e.preventDefault(); setErr(''); setSaving(true); try { await onSubmit(v) } catch (e: any) { setErr(e.message) } finally { setSaving(false) } }}>{fields.map(f => <div className="field" key={f.key}>{f.type !== 'checkbox' && <label htmlFor={'field-' + f.key}>{f.label}{f.required !== false && <span> *</span>}</label>}{f.type === 'select' ? <Pick value={v[f.key] || ''} onChange={s => setV({ ...v, [f.key]: s })} options={f.options || []} label={f.label} /> : f.type === 'textarea' ? <textarea id={'field-' + f.key} value={v[f.key] || ''} required={f.required !== false} maxLength={f.max || 5000} rows={5} onChange={e => setV({ ...v, [f.key]: e.target.value })} /> : f.type === 'checkbox' ? <label className="check-label"><Checkbox checked={!!v[f.key]} onCheckedChange={s => setV({ ...v, [f.key]: s === true })} />{f.label}</label> : <input id={'field-' + f.key} type={f.type || 'text'} value={v[f.key] ?? ''} required={f.required !== false} maxLength={f.max || 200} min={f.type === 'number' ? 0 : undefined} step={f.type === 'number' ? '0.01' : undefined} onChange={e => setV({ ...v, [f.key]: e.target.value })} />} {f.help && <small className="muted">{f.help}</small>}</div>)}{err && <p className="form-error" role="alert">{err}</p>}<button disabled={saving || busy} className="btn dark" type="submit">{saving ? 'Saving…' : submit}</button></form> }
 const f = (key: string, label: string, type = 'text', extra: any = {}): Field => ({ key, label, type, ...extra });
 type Summary = { user: { id: string } };
-const uncertain = 'We could not confirm your request. Please retry.';
-
-async function confirmEnquiry(response: Response, account: string, key: string) {
-    const body: unknown = await response.json().catch(() => null);
-    if (!response.ok) {
-        const message = body && typeof body === 'object' && 'error' in body && body.error;
-        throw new Error(typeof message === 'string' ? message : 'Request failed.');
-    }
-    // Comparing the exact digest checks the format and the intended account and key.
-    if (!body || typeof body !== 'object' || !('ok' in body) || body.ok !== true ||
-        !('id' in body) || typeof body.id !== 'string' || body.id !== await requestId(account, key)) {
-        throw new Error(uncertain);
-    }
-    return { id: body.id };
-}
-
 export function createWorkspace(effects: {
+    unavailable?: () => void;
     load: () => Promise<Summary>;
     apply: (data: Summary) => void;
     changed: () => void;
@@ -81,15 +68,27 @@ export function createWorkspace(effects: {
     function open(expectedAccountId: string, send: (payload: unknown) => Promise<Response>) {
         const requestKey = crypto.randomUUID();
         active = requestKey;
+        let created = 0;
+        let unresolved = false;
         const owns = () => mounted && active === requestKey && account === expectedAccountId;
         async function submit(values: Record<string, string>) {
             if (!owns()) throw new Error('Please reopen this request.');
+            created ||= Date.now();
+            if (!remember(expectedAccountId, requestKey, created)) effects.unavailable?.();
+            const previous = unresolved;
+            unresolved = true;
             const response = await send({ ...values, action: 'request', expectedAccountId, requestKey });
             // A session or account conflict invalidates reads started under the prior session.
             if (owns() && (response.status === 401 || response.status === 409)) revision++;
+            if (owns() && !previous && [400, 401, 403, 413, 429].includes(response.status)) {
+                unresolved = false;
+                forget(expectedAccountId, requestKey);
+            }
             const result = await confirmEnquiry(response, expectedAccountId, requestKey);
+            if (!result) throw new Error(uncertain);
             // Dismissal never undoes persistence. The next workspace read can discover the save.
             if (owns()) {
+                if (!forget(expectedAccountId, requestKey)) effects.unavailable?.();
                 let failed = false;
                 try { await refresh(requestKey); } catch { failed = true; }
                 if (owns()) {
@@ -159,6 +158,7 @@ export default function Portal() {
         } finally { setBusy(false) }
     }
     const [workspace] = useState(() => createWorkspace({
+        unavailable() { toast.warning(warning); },
         async load() {
             const r = await fetch('/api/platform?requests=summary');
             const d = await r.json() as Summary & { error?: string };
@@ -178,6 +178,14 @@ export default function Portal() {
         void workspace.start();
         return workspace.stop;
     }, [workspace]);
+    useEffect(() => {
+        if (data?.user.id) return watchSession(data.user.id, () => {
+            workspace.stop();
+            setData(null);
+            setModal(null);
+            setError('Your session changed. Refresh to continue.');
+        });
+    }, [data?.user.id, workspace]);
     function post(payload: unknown) {
         return fetch('/api/platform', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     }
@@ -200,7 +208,7 @@ export default function Portal() {
     function requestForm(service?: string) {
         const intent = workspace.open(data.user.id, post);
         const opts = data.services.filter((s: any) => s.active).map((s: any) => ({ value: s.id, label: s.title }));
-        showForm('Start something meaningful', 'Share your requirements. The team will review them and prepare a quotation.', [f('service', 'Service', 'select', { options: opts }), f('title', 'Project title'), f('description', 'What would you like to achieve?', 'textarea', { max: 5000 }), f('budget', 'Budget or timeline (optional)', 'text', { required: false })], {
+        showForm('Start something meaningful', 'Retry here to reuse this request. Starting a new one after an uncertain result may create another enquiry.', [f('service', 'Service', 'select', { options: opts }), f('title', 'Project title'), f('description', 'What would you like to achieve?', 'textarea', { max: 5000 }), f('budget', 'Budget or timeline (optional)', 'text', { required: false })], {
             service: service || opts[0]?.value, requestKey: intent.requestKey,
         }, intent.submit, 'Submit request');
     }
@@ -232,5 +240,5 @@ export default function Portal() {
         }} />
         <Sidebar className="portal-sidebar"><SidebarHeader><Brand /><div className="workspace-label">YOUR WORKSPACE</div></SidebarHeader><SidebarContent><SidebarMenu>{navigation.map(([key, title, Icon]) => <SidebarMenuItem key={key}><SidebarMenuButton isActive={view === key} onClick={() => go(key)}><Icon /><span>{isAdmin && key === 'projects' ? 'All projects' : title}</span></SidebarMenuButton></SidebarMenuItem>)}{isAdmin && <SidebarMenuItem><SidebarMenuButton isActive={view === 'admin'} onClick={() => go('admin')}><Settings2 /><span>Administration</span></SidebarMenuButton></SidebarMenuItem>}</SidebarMenu><div className="sidebar-help"><LifeBuoy size={23} /><strong>A little help goes a long way.</strong><a href="https://wa.me/916306927550" target="_blank" rel="noopener noreferrer">Talk to our team</a></div></SidebarContent><SidebarFooter><div className="sidebar-profile"><span className="avatar">{(data?.user.name || 'C').slice(0, 1).toUpperCase()}</span><div><strong>{data?.user.name || 'Your account'}</strong><small>{data?.user.role || 'Signing in'}</small></div><a aria-label="Sign out" href="/logout" target="_top"><LogOut size={18} /></a></div></SidebarFooter></Sidebar><SidebarInset><header className="workspace-top"><div className="row"><SidebarTrigger /><span>CureNeed / <strong>{title}</strong></span></div><a href="/" className="visit-site">Visit website <ExternalLink size={14} /></a></header><main className="workspace-main" onClickCapture={event => {
             if (event.target instanceof Element) opener.current = event.target.closest('button');
-        }}><div className="workspace-heading"><div><span className="eyebrow">{isAdmin ? 'ADMIN WORKSPACE' : 'YOUR WORKSPACE'}</span><h1 ref={heading} tabIndex={-1}>{view === 'overview' ? 'Hello, ' + (data?.user.name?.split(' ')[0]?.split('@')[0] || 'there') + '.' : title}</h1><p>{view === 'overview' ? 'Here’s where things stand. Let’s make your next move count.' : 'Everything you need, clearly organised.'}</p></div>{view === 'requests' && <button className="btn dark" onClick={() => requestForm(new URLSearchParams(location.search).get('service') || undefined)} disabled={!data}><Plus size={18} />New request</button>}</div>{!data && !error ? <div className="stack"><Skeleton className="h-64" /><div className="grid3">{[1, 2, 3].map(i => <Skeleton key={i} className="h-40" />)}</div></div> : error ? <div className="surface error-box" role="alert"><h3>We couldn’t load your workspace.</h3><p>{error}</p><button className="btn dark" onClick={() => workspace.start()}>Try again</button><a className="btn subtle" href="/login">Sign in</a></div> : <>{['projects', 'learning', 'invoices', 'support'].includes(view) && <div className="workspace-search"><label className="search"><Search size={17} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder={'Search ' + title.toLowerCase()} aria-label={'Search ' + title} /></label></div>}{view === 'overview' && renderOverview()}{view === 'requests' && <RequestBrowser revision={requestRevision} adminMode={isAdmin} renderRows={rows => renderRequestList({rows, adminMode: isAdmin})} />} {view === 'projects' && renderProjectList()}{view === 'learning' && renderLearning()}{view === 'invoices' && renderInvoiceList()}{view === 'support' && renderSupport()}{view === 'admin' && (isAdmin ? renderAdmin() : <Empty title="Administrator access required">Your account does not have permission to manage this area.</Empty>)}{view === 'profile' && <div className="surface panel profile-panel"><h3>Your profile</h3><p className="muted">Signed in as {data.user.email}. Your sign-in email is managed by your identity provider.</p><EditForm initial={data.user} fields={[f('name', 'Full name'), f('company', 'Company (optional)', 'text', { required: false }), f('phone', 'Phone (optional)', 'tel', { required: false }), ...(isAdmin ? [] : [f('role', 'Primary account type', 'select', { options: ['client', 'student'] })])]} onSubmit={v => save({ action: 'profile', ...v })} /></div>}</>}</main><footer className="workspace-footer">© 2026 CureNeed Global <a href="mailto:cureneedglobal@gmail.com">Contact support</a></footer></SidebarInset><Dialog open={!!modal} onOpenChange={open => { if (!open) { workspace.dismiss(); setModal(null); } }}><DialogContent className="edit-dialog" onCloseAutoFocus={restoreDialogFocus}><DialogHeader><DialogTitle>{modal?.title}</DialogTitle><DialogDescription>{modal?.description}</DialogDescription></DialogHeader>{modal?.fields && <EditForm key={modal.initial?.requestKey ?? modal.title} fields={modal.fields} initial={modal.initial} onSubmit={modal.onSubmit} submit={modal.submit} />} {modal?.confirm && <div className="button-row"><button className="btn dark" disabled={busy} onClick={modal.confirm}>{busy ? 'Saving…' : 'Confirm'}</button><button className="btn subtle" onClick={() => setModal(null)}>Cancel</button></div>}</DialogContent></Dialog></SidebarProvider>
+        }}><div className="workspace-heading"><div><span className="eyebrow">{isAdmin ? 'ADMIN WORKSPACE' : 'YOUR WORKSPACE'}</span><h1 ref={heading} tabIndex={-1}>{view === 'overview' ? 'Hello, ' + (data?.user.name?.split(' ')[0]?.split('@')[0] || 'there') + '.' : title}</h1><p>{view === 'overview' ? 'Here’s where things stand. Let’s make your next move count.' : 'Everything you need, clearly organised.'}</p></div>{view === 'requests' && <button className="btn dark" onClick={() => requestForm(new URLSearchParams(location.search).get('service') || undefined)} disabled={!data}><Plus size={18} />New request</button>}</div>{data && !modal && <Recovery key={data.user.id} account={data.user.id} />}{!data && !error ? <div className="stack"><Skeleton className="h-64" /><div className="grid3">{[1, 2, 3].map(i => <Skeleton key={i} className="h-40" />)}</div></div> : error ? <div className="surface error-box" role="alert"><h3>We couldn’t load your workspace.</h3><p>{error}</p><button className="btn dark" onClick={() => workspace.start()}>Try again</button><a className="btn subtle" href="/login">Sign in</a></div> : <>{['projects', 'learning', 'invoices', 'support'].includes(view) && <div className="workspace-search"><label className="search"><Search size={17} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder={'Search ' + title.toLowerCase()} aria-label={'Search ' + title} /></label></div>}{view === 'overview' && renderOverview()}{view === 'requests' && <RequestBrowser revision={requestRevision} adminMode={isAdmin} renderRows={rows => renderRequestList({rows, adminMode: isAdmin})} />} {view === 'projects' && renderProjectList()}{view === 'learning' && renderLearning()}{view === 'invoices' && renderInvoiceList()}{view === 'support' && renderSupport()}{view === 'admin' && (isAdmin ? renderAdmin() : <Empty title="Administrator access required">Your account does not have permission to manage this area.</Empty>)}{view === 'profile' && <div className="surface panel profile-panel"><h3>Your profile</h3><p className="muted">Signed in as {data.user.email}. Your sign-in email is managed by your identity provider.</p><EditForm initial={data.user} fields={[f('name', 'Full name'), f('company', 'Company (optional)', 'text', { required: false }), f('phone', 'Phone (optional)', 'tel', { required: false }), ...(isAdmin ? [] : [f('role', 'Primary account type', 'select', { options: ['client', 'student'] })])]} onSubmit={v => save({ action: 'profile', ...v })} /></div>}</>}</main><footer className="workspace-footer">© 2026 CureNeed Global <a href="mailto:cureneedglobal@gmail.com">Contact support</a></footer></SidebarInset><Dialog open={!!modal} onOpenChange={open => { if (!open) { workspace.dismiss(); setModal(null); } }}><DialogContent className="edit-dialog" onCloseAutoFocus={restoreDialogFocus}><DialogHeader><DialogTitle>{modal?.title}</DialogTitle><DialogDescription>{modal?.description}</DialogDescription></DialogHeader>{modal?.fields && <EditForm key={modal.initial?.requestKey ?? modal.title} fields={modal.fields} initial={modal.initial} onSubmit={modal.onSubmit} submit={modal.submit} />} {modal?.confirm && <div className="button-row"><button className="btn dark" disabled={busy} onClick={modal.confirm}>{busy ? 'Saving…' : 'Confirm'}</button><button className="btn subtle" onClick={() => setModal(null)}>Cancel</button></div>}</DialogContent></Dialog></SidebarProvider>
 }

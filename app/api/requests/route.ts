@@ -1,5 +1,8 @@
+import { getChatGPTUser } from "@/app/chatgpt-auth";
+import { requestId } from "@/lib/request-key";
+import { readJsonObject } from "@/lib/request-body";
 import { limitUser } from '@/lib/rate-limit';
-import { all, AppError, fail, json, user } from '@/lib/server';
+import { mutationOrigin, one, all, AppError, fail, json, user } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
 const pageSize = 20;
@@ -47,5 +50,25 @@ export async function GET(request: Request) {
     const requests = rows.slice(0, pageSize);
     const last = requests.at(-1);
     return json({ requests, pageSize, nextCursor: hasMore ? btoa(encodeURIComponent(JSON.stringify([last.created, last.id]))) : null });
+  } catch (error) { return fail(error); }
+}
+
+// Read-only POST keeps recovery keys out of URLs. Avoid user() account bootstrap.
+export async function POST(request: Request) {
+  try {
+    mutationOrigin(request);
+    const body = await readJsonObject(request, 1024);
+    const identity = await getChatGPTUser();
+    if (!identity) throw new AppError('Please sign in to continue.', 401);
+    const id = identity.userId;
+    await limitUser({ id }, 'CRM');
+    if (body.expectedAccountId !== id) throw new AppError('Refresh your account before checking.', 409);
+    const key = body.requestKey;
+    if (typeof key !== 'string' || !/^[a-zA-Z0-9-]{16,80}$/.test(key)) {
+      throw new AppError('Invalid request key.');
+    }
+    const expected = await requestId(id, key);
+    const row = await one('SELECT id FROM requests WHERE id=? AND user_id=?', expected, id);
+    return json(row ? { ok: true, id: expected } : { ok: true, found: false });
   } catch (error) { return fail(error); }
 }

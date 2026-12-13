@@ -1,6 +1,10 @@
 import SiteNav, { Footer } from "../site-nav";
 
-export default function Logout() {
+import { getChatGPTUser } from '../chatgpt-auth';
+import LogoutForm from './logout-form';
+
+export default async function Logout() {
+    const user = await getChatGPTUser().catch(() => null);
     return (
         <>
             <SiteNav />
@@ -10,11 +14,7 @@ export default function Logout() {
                     <h1>Sign out?</h1>
                     <p>Your projects and course progress will remain saved.</p>
 
-                    <form action="/api/auth/logout" method="post">
-                        <button type="submit" className="btn dark full">
-                            Sign out
-                        </button>
-                    </form>
+                    <LogoutForm account={user?.userId ?? ""} />
 
                     <p>
                         <a href="/portal">Back to dashboard</a>

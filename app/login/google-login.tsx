@@ -1,5 +1,6 @@
 "use client";
 
+import { finishLogin } from '@/lib/enquiry-draft';
 import Script from "next/script";
 import { safeReturnPath } from "@/lib/return-path";
 import { useEffect, useRef, useState } from "react";
@@ -77,22 +78,10 @@ export default function GoogleLogin() {
                                 body: JSON.stringify({ credential }),
                             });
 
-                            const body = (await result.json()) as {
-                                error?: string;
-                                success?: boolean;
-                            };
-
-                            if (!result.ok) {
-                                throw new Error(body.error || "Login failed.");
-                            }
-
-                            const requested = new URLSearchParams(
-                                window.location.search
-                            ).get("return_to");
-
-                            const safeTarget = safeReturnPath(requested);
-
-                            window.location.assign(safeTarget);
+                            await finishLogin(result, () => !cancelled, () => {
+                                const requested = new URLSearchParams(window.location.search).get("return_to");
+                                window.location.assign(safeReturnPath(requested));
+                            });
                         } catch (err) {
                             if (cancelled) return;
                             setStatus("");

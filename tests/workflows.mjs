@@ -18,7 +18,7 @@ globalThis.__identity=null;
 const scope = globalThis.__identityScope = new AsyncLocalStorage();
 assert.deepEqual(ratelimits, expectedBindings);
 const dir='.sites-runtime/workflow-tests-'+crypto.randomUUID();mkdirSync(dir,{recursive:true});
-const options = {external:['next/server.js'],alias:{'next/server':'next/server.js'},entryPoints:{logout:'app/api/auth/logout/route.ts',feedback:'app/portal/workspace-feedback.ts',challenge:'app/api/auth/challenge/route.ts',google:'app/api/auth/google/route.ts',requests:'app/api/requests/route.ts',platform:'app/api/platform/route.ts',upload:'app/api/files/route.ts',download:'app/api/files/[id]/route.ts',checkout:'app/api/checkout/route.ts',webhook:'app/api/payments/webhook/route.ts',draft:'lib/enquiry-draft.ts',returnPath:'lib/return-path.ts',session:'lib/auth-session.ts'},bundle:true,platform:'node',format:'esm',outdir:dir,plugins:[{name:'test-adapters',setup(b){b.onResolve({filter:/^cloudflare:workers$/},()=>({path:'env',namespace:'mock'}));b.onResolve({filter:/chatgpt-auth$/},()=>({path:'auth',namespace:'mock'}));b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:a.path==='env'?'export const env=globalThis.__testEnv;':'export async function getChatGPTUser(){return globalThis.__identityScope.getStore() ?? globalThis.__identity}',loader:'js'}));}}]};
+const options = {external:['next/server.js'],alias:{'next/server':'next/server.js'},entryPoints:{logout:'app/api/auth/logout/route.ts',feedback:'app/portal/workspace-feedback.ts',challenge:'app/api/auth/challenge/route.ts',google:'app/api/auth/google/route.ts',requests:'app/api/requests/route.ts',platform:'app/api/platform/route.ts',upload:'app/api/files/route.ts',download:'app/api/files/[id]/route.ts',checkout:'app/api/checkout/route.ts',webhook:'app/api/payments/webhook/route.ts',recovery:'lib/enquiry-recovery.ts',draft:'lib/enquiry-draft.ts',returnPath:'lib/return-path.ts',session:'lib/auth-session.ts'},bundle:true,platform:'node',format:'esm',outdir:dir,plugins:[{name:'test-adapters',setup(b){b.onResolve({filter:/^cloudflare:workers$/},()=>({path:'env',namespace:'mock'}));b.onResolve({filter:/chatgpt-auth$/},()=>({path:'auth',namespace:'mock'}));b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:a.path==='env'?'export const env=globalThis.__testEnv;':'export async function getChatGPTUser(){return globalThis.__identityScope.getStore() ?? globalThis.__identity}',loader:'js'}));}}]};
 await esbuild.build({...options, define: {...networkDefines({command:'build'}), 'import.meta.env.DEV':'true'}});
 await esbuild.build({...options, entryPoints:{devChallenge:'app/api/auth/challenge/route.ts'},
   define: networkDefines({command:'serve',isPreview:false})});
@@ -382,4 +382,11 @@ await testEnquiries({
   draftTools:{storeBrief,restoreBrief},
 });
 
+const {testRecovery} = await import('./enquiry-recovery.mjs');
+await testRecovery({
+  recovery: await import('../'+dir+'/recovery.js'), drafts: await import('../'+dir+'/draft.js'),
+  bindings, sql, post, as, assertRetry, createWorkspace,
+  lookup: body => requestApi.POST(localPost(JSON.stringify(body))),
+  send: body => platform.POST(localPost(JSON.stringify(body))),
+});
 sql.close();rmSync(dir,{recursive:true,force:true});

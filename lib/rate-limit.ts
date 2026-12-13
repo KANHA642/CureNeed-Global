@@ -25,7 +25,7 @@ async function consume(policy: Policy, key: string) {
   if (!success) throw new AppError('Too many requests. Please wait one minute and try again.', 429, 60);
 }
 
-export async function limitUser(account: Account, policy: Exclude<Policy, NetworkPolicy>) {
+export async function limitUser(account: Pick<Account, 'id'>, policy: Exclude<Policy, NetworkPolicy>) {
   if (env.RATE_LIMIT_ENABLED !== 'true') return;
   if (!account.id) throw unavailable();
   await consume(policy, 'user:' + account.id);
