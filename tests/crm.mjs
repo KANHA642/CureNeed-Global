@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
@@ -136,19 +137,62 @@ export async function testCRM({sql,bindings,as,post,createWorkspace,scope,identi
   await post(quote(rollback,0));
   const total=audits(rollback);
   as('alice');
-  for (const [table,event] of [['audit','INSERT'],['requests','UPDATE'],['projects','INSERT'],['invoices','INSERT']]) {
-    sql.exec(`CREATE TEMP TRIGGER injected BEFORE ${event} ON ${table} BEGIN SELECT RAISE(ABORT,'synthetic'); END`);
-    await post(decide(rollback,1),503);
-    sql.exec('DROP TRIGGER injected');
-    assert.equal(audits(rollback),total);
-    assert.equal(row('requests',rollback).revision,1);
-    assert.equal(row('projects','project-'+rollback),undefined);
-    assert.equal(row('invoices','invoice-'+rollback),undefined);
+  // Compare all affected tables after the production handler returns, including
+  // unrelated rows. Hash snapshots so an assertion never dumps profile data.
+  const snapshot = () => createHash('sha256').update(JSON.stringify(
+    ['requests','projects','invoices','audit','users'].map(table =>
+      sql.prepare('SELECT * FROM '+table+' ORDER BY id').all())
+  )).digest('hex');
+  async function inject(payload, trigger, status=503) {
+    const before=snapshot();
+    sql.exec('CREATE TEMP TRIGGER injected '+trigger+' END');
+    let response;
+    try { response=await send(payload); }
+    finally { sql.exec('DROP TRIGGER injected'); }
+    assert.equal(snapshot(),before,'partial commit: '+trigger);
+    assert.equal(response.status,status,trigger);
+    assert.notEqual((await response.json()).ok,true);
+    console.log('PASS CRM injection',trigger,'HTTP',status,'persisted state unchanged');
   }
+  async function failWrite(payload,table,event='UPDATE') {
+    await inject(payload,`BEFORE ${event} ON ${table} BEGIN SELECT RAISE(ABORT,'synthetic');`);
+    // An ignored marker elects no winner. Other ignored writes must abort.
+    await inject(payload,`BEFORE ${event} ON ${table} BEGIN SELECT RAISE(IGNORE);`,table==='audit'?409:503);
+  }
+  const acceptance=decide(rollback,1);
+  for (const [table,event] of [['audit','INSERT'],['requests','UPDATE'],['projects','INSERT'],['invoices','INSERT']]) {
+    await failWrite(acceptance,table,event);
+  }
+  // Suppress both inserts to exercise the guard independently of the invoice FK.
+  sql.exec('CREATE TEMP TRIGGER skipInvoice BEFORE INSERT ON invoices BEGIN SELECT RAISE(IGNORE); END');
+  try { await inject(acceptance,'BEFORE INSERT ON projects BEGIN SELECT RAISE(IGNORE);'); }
+  finally { sql.exec('DROP TRIGGER skipInvoice'); }
+  // All statements still report one affected row in these cases.
+  for (const [table,event,change] of [
+    ['requests','UPDATE',"status='declined'"],
+    ['requests','UPDATE','revision=revision+1'],
+    ['requests','UPDATE','amount=amount+1'],
+    ['projects','INSERT',"user_id='bob'"],
+    ['projects','INSERT',"status='completed'"],
+    ['invoices','INSERT','amount=amount+1'],
+    ['invoices','INSERT',"currency='EUR'"],
+    ['invoices','INSERT',"user_id='bob'"],
+    ['invoices','INSERT','project_id=NULL'],
+    ['invoices','INSERT',"status='paid'"],
+    ['invoices','INSERT',"description='unexpected'"],
+    ['invoices','INSERT',"id='unexpected-invoice'"],
+    ['audit','INSERT',"action='Incorrect action'"],
+    ['audit','INSERT',"user_id='bob'"],
+    ['audit','INSERT',"target='incorrect'"],
+  ]) {
+    await inject(acceptance,`AFTER ${event} ON ${table} BEGIN UPDATE ${table} SET ${change} WHERE id=NEW.id;`);
+  }
+  await failWrite(decide(rollback,1,'declined'),'requests');
+  console.log('PASS CRM SQL aborts, ignored writes and inconsistent effects preserve persisted state');
   as('owner');
   const normalBatch = db.batch;
   // Simulate a zero-row result for the dependent write, without committing any rows.
-  db.batch = async statements => statements.map((_,i)=>({meta:{changes:i===1?0:1}}));
+  db.batch = async statements => statements.map((_,i)=>({meta:{changes:i===0?1:0}}));
   await post(quote(rollback,1,9800),409);
   db.batch = normalBatch;
   db.batch = async statements => {
@@ -161,9 +205,34 @@ export async function testCRM({sql,bindings,as,post,createWorkspace,scope,identi
   assert.equal(audits(rollback),total);
   assert.equal(row('requests',rollback).amount,4500);
   as('alice');
+  const acceptedProject='project-'+rollback;
+  const acceptedInvoice='invoice-'+rollback;
+  assert.equal((await post(acceptance)).outcome,'saved');
+  const accepted=row('requests',rollback);
+  const created=row('projects',acceptedProject);
+  const bill=row('invoices',acceptedInvoice);
+  assert.deepEqual([accepted.status,accepted.revision,accepted.user_id],['accepted',2,'alice']);
+  assert.deepEqual([created.request_id,created.user_id,created.status,created.revision],[rollback,'alice','planning',0]);
+  assert.deepEqual([bill.project_id,bill.user_id,bill.amount,bill.currency,bill.status,bill.course_id],
+    [acceptedProject,'alice',4500,'USD','unpaid',null]);
+  assert.equal(audits(rollback),total+1);
+  assert.equal(sql.prepare("SELECT count(*) n FROM audit WHERE user_id='alice' AND target=? AND action='Quote accepted'").get(rollback).n,1);
+  const committed=snapshot();
+  assert.equal((await post(acceptance)).outcome,'confirmed');
+  await post(decide(rollback,1,'declined'),409);
+  assert.equal(snapshot(),committed);
+  const pendingReview=await request();
+  await failWrite(review(pendingReview,0),'requests');
+  await post(review(pendingReview,0));
+  await failWrite(quote(pendingReview,1),'requests');
+  await inject(quote(pendingReview,1),"AFTER UPDATE ON requests BEGIN UPDATE requests SET currency='EUR' WHERE id=NEW.id;");
+  await post(quote(pendingReview,1));
+  as('alice');
   const edit=(expectedRevision,notes)=>({action:'project',id:project,expectedAccountId:'owner',expectedRevision,status:'planning',notes});
   await post(edit(0,'test'),403);
   as('owner');
+  await failWrite(edit(0,'first'),'projects');
+  await inject(edit(0,'first'),"AFTER UPDATE ON projects BEGIN UPDATE projects SET notes='wrong' WHERE id=NEW.id;");
   await race(edit(0,'first'),edit(0,'second'));
   assert.equal(row('projects',project).notes,'first');
   await post(edit(1,''));
@@ -172,6 +241,9 @@ export async function testCRM({sql,bindings,as,post,createWorkspace,scope,identi
   assert.equal(audits(project),2);
   const role=(expectedRevision,value)=>({action:'userRole',expectedAccountId:'owner',id:'bob',role:value,expectedRevision});
   await post({...role(0,'client'),id:'owner'},400);
+  await failWrite(role(0,'student'),'users');
+  await inject(role(0,'student'),"AFTER UPDATE ON users BEGIN UPDATE users SET role='client' WHERE id=NEW.id;");
+  console.log('PASS CRM retry, replay, review, quote, project and role postconditions');
   await race(role(0,'student'),role(0,'student'));
   as('bob');
   const profile={action:'profile',expectedAccountId:'bob',name:'Bob Test',role:'client'};

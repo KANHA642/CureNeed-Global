@@ -1,4 +1,4 @@
-import { AppError, admin, amount, choice, db, json, now, one, stmt, text, uid } from './server';
+import { AppError, admin, amount, choice, db, json, now, one, requireEffect, stmt, text, uid } from './server';
 import { serviceCatalog, serviceCategories } from './catalog';
 import { digest, operationId } from './request-key';
 import { hasUnpairedSurrogate } from './enquiry-spam';
@@ -40,12 +40,6 @@ function fields(action: Item, b: Fields): Record<string,string|number> {
     catch { throw new AppError('Video URL must use HTTPS.'); }
   }
   return {title,content:text(b.content,20000,20),video,position};
-}
-
-// The first statement elects the winner. A missing effect after election must
-// fail inside the transaction: reinsert the same primary key to force rollback.
-function requireEffect(token:string, condition:string, ...args:unknown[]) {
-  return stmt(`INSERT INTO audit SELECT * FROM audit WHERE id=? AND NOT (${condition})`,token,...args);
 }
 
 async function saveItem(actor:string, action:Item, b:Fields) {

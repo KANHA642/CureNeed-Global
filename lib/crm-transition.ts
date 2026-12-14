@@ -1,4 +1,4 @@
-import { AppError, admin, amount, choice, date, db, json, now, one, owned, stmt, text, uid } from './server';
+import { AppError, admin, amount, choice, date, db, json, now, one, owned, requireEffect, stmt, text, uid } from './server';
 import { hasUnpairedSurrogate } from './enquiry-spam';
 
 function conflict(): never {
@@ -43,17 +43,28 @@ export async function transition(u: {id:string; role:string; role_revision:numbe
   // Within one serialized batch, only the winner can create this audit marker.
   // All following statements depend on its fresh id, never on terminal status alone.
   async function apply(table:'requests'|'projects'|'users', label:string, predicate:string, args:unknown[],
-                       assignment:string, values:unknown[], accept=false) {
+                       changes:Record<string,string|number>, accept=false) {
     const token = uid();
+    const created = now();
+    // Only fixed server-side column names are used as SQL identifiers.
+    const columns = Object.keys(changes);
+    const values = Object.values(changes);
+    const assignment = columns.map(k=>k+'=?').join(',');
+    const matches = columns.map(k=>k+'=?').join(' AND ');
     const version = table === 'users' ? 'role_revision' : 'revision';
     const guard = customer ? 'user_id=?' : "EXISTS (SELECT 1 FROM users actor WHERE actor.id=? AND actor.role='admin')";
     const marker = 'EXISTS (SELECT 1 FROM audit WHERE id=?)';
     const batch = [
       stmt(`INSERT INTO audit (id,user_id,action,target,created)
         SELECT ?,?,?,id,? FROM ${table} WHERE id=? AND ${version}=? AND ${guard} AND (${predicate})`,
-        token,u.id,label,now(),id,expected,u.id,...args),
+        token,u.id,label,created,id,expected,u.id,...args),
       stmt(`UPDATE ${table} SET ${assignment},${version}=${version}+1 WHERE id=? AND ${marker}`,...values,id,token),
     ];
+    const conditions = [
+      'user_id=? AND action=? AND target=? AND created=?',
+      `EXISTS (SELECT 1 FROM ${table} WHERE id=? AND ${version}=? AND ${matches})`,
+    ];
+    const bindings: unknown[] = [u.id,label,id,created,id,expected+1,...values];
     if (accept) {
       const project = 'project-'+id;
       batch.push(
@@ -63,19 +74,33 @@ export async function transition(u: {id:string; role:string; role_revision:numbe
           SELECT ?,user_id,?,title,amount,currency,? FROM requests WHERE id=? AND ${marker}`,
           'invoice-'+id,project,now(),id,token)
       );
+      // Compare against the original quotation as well as the inserted rows.
+      conditions.push(`EXISTS (
+        SELECT 1 FROM requests r
+        JOIN projects p ON p.request_id=r.id AND p.user_id=r.user_id
+        JOIN invoices i ON i.project_id=p.id AND i.user_id=r.user_id
+        WHERE r.id=? AND r.user_id=? AND r.status='accepted' AND r.revision=?
+          AND r.title=? AND r.quote=? AND r.amount=? AND r.currency=?
+          AND p.id=? AND p.status='planning' AND p.revision=0 AND p.title=r.title
+          AND i.id=? AND i.status='unpaid' AND i.course_id IS NULL AND i.description=r.title
+          AND i.amount=r.amount AND i.currency=r.currency
+      )`);
+      bindings.push(id,u.id,expected+1,row.title,row.quote,row.amount,row.currency,'project-'+id,'invoice-'+id);
     }
+    batch.push(requireEffect(token,conditions.join(' AND '),...bindings));
     const results = await db().batch(batch);
-    if (results.length !== batch.length || results.some(r => r.meta.changes !== 1)) conflict();
+    if (results.length !== batch.length || results.slice(0,-1).some(r => r.meta.changes !== 1) ||
+        results[results.length-1].meta.changes !== 0) conflict();
     return confirm(expected+1,'saved');
   }
 
   if (customer) {
     const decision = choice(b.decision,['accepted','declined']);
     if (row.status === decision && row.revision === expected+1) return confirm(row.revision,'confirmed');
-    return apply('requests','Quote '+decision,"status='quoted'",[],'status=?',[decision],decision==='accepted');
+    return apply('requests','Quote '+decision,"status='quoted'",[],{status:decision},decision==='accepted');
   }
   if (action === 'reviewRequest') {
-    return apply('requests','Request under review',"status='new'",[],"status='reviewing'",[]);
+    return apply('requests','Request under review',"status='new'",[],{status:'reviewing'});
   }
   if (action === 'quote') {
     const value = amount(b.amount);
@@ -85,17 +110,17 @@ export async function transition(u: {id:string; role:string; role_revision:numbe
     if (row.revision === expected && row.status === 'quoted' && row.amount === value &&
         row.currency === currency && row.quote === quote) return confirm(expected,'unchanged');
     return apply('requests','Quotation issued',"status IN ('new','reviewing','quoted')",[],
-      "amount=?,currency=?,quote=?,status='quoted'",[value,currency,quote]);
+      {amount:value,currency,quote,status:'quoted'});
   }
   if (action === 'project') {
     const status = choice(b.status,['planning','in_progress','review','completed','on_hold']);
     const due = date(b.due), notes = validText(b.notes||'',5000,0);
     if (row.revision === expected && row.status === status && row.due === due && row.notes === notes)
       return confirm(expected,'unchanged');
-    return apply('projects','Project updated','1',[],'status=?,due=?,notes=?',[status,due,notes]);
+    return apply('projects','Project updated','1',[],{status,due,notes});
   }
   if (action !== 'userRole') throw new AppError('Unsupported change.');
   const role = choice(b.role,['client','student']);
   if (row.role_revision === expected && row.role === role) return confirm(expected,'unchanged');
-  return apply('users','User role updated',"role IN ('client','student') AND role<>?",[role],'role=?',[role]);
+  return apply('users','User role updated',"role IN ('client','student') AND role<>?",[role],{role});
 }

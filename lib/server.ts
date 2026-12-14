@@ -6,6 +6,12 @@ export const one=async(sql:string,...args:any[])=>db().prepare(sql).bind(...args
 export const all=async(sql:string,...args:any[])=>(await db().prepare(sql).bind(...args).all<any>()).results;
 export const run=async(sql:string,...args:any[])=>db().prepare(sql).bind(...args).run();
 export const stmt=(sql:string,...args:any[])=>db().prepare(sql).bind(...args);
+// Last statement in a marker-gated batch. A loser selects no row. If the
+// winner's postcondition fails, the existing audit PK makes this plain
+// INSERT fail inside the transaction. Never use OR IGNORE or REPLACE here.
+export function requireEffect(token:string, condition:string, ...args:unknown[]) {
+  return stmt(`INSERT INTO audit SELECT * FROM audit WHERE id=? AND NOT (${condition})`,token,...args);
+}
 export const uid=()=>crypto.randomUUID();
 export const now=()=>new Date().toISOString();
 // Bootstrap is restricted to the verified Site owner's identity, never the first visitor.
