@@ -105,16 +105,18 @@ export async function testRecovery({recovery:r, drafts, bindings, sql, post, as,
   assertRetry(await lookup({requestKey:key,expectedAccountId:'alice'}),503);
   bindings.RL_CRM=oldCRM;
   bindings.RATE_LIMIT_ENABLED='false';
-  const service={action:'service',id:'market-research',title:'Test service',category:'Research & Insights',
+  const service={action:'service',expectedAccountId:'owner',id:'market-research',title:'Test service',category:'Research & Insights',
     description:'An isolated test service description.',active:true};
-  as('owner'); await post(service);
+  as('owner'); const editService = changes => post({...service,...changes,
+    expectedRevision:sql.prepare('SELECT revision FROM services WHERE id=?').get(service.id).revision});
+  await editService({});
   as('alice');
   const old={...intent,service:service.id,requestKey:crypto.randomUUID()};
   const existing=await post(old);
-  as('owner'); await post({...service,title:'New name'});
+  as('owner'); await editService({title:'New name'});
   as('alice'); await post(old,409);
   assert.deepEqual(await check(old.requestKey),existing);
-  as('owner'); await post({...service,active:false});
+  as('owner'); await editService({active:false});
   as('alice'); await post(old,400);
   assert.deepEqual(await check(old.requestKey),existing);
   await post({...intent,service:'unknown'},400);

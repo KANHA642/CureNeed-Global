@@ -184,19 +184,21 @@ export async function testEnquiries({bindings, sql, post, send, as, assertRetry,
   } finally { db.batch = batch; }
 
   // B06, C11: active catalogue lookup precedes replay; stored service is a title.
-  const service = {action:'service',id:'market-research',title:'Phase test',category:'Research & Insights',
+  const service = {action:'service',expectedAccountId:'owner',id:'market-research',title:'Phase test',category:'Research & Insights',
     description:'An isolated test service description.',active:true};
   as('owner');
-  await post(service);
+  const editService = changes => post({...service,...changes,
+    expectedRevision:sql.prepare('SELECT revision FROM services WHERE id=?').get(service.id).revision});
+  await editService({});
   as('alice');
   const intent = keyed({service:service.id});
   await post(intent);
   as('owner');
-  await post({...service,title:'Renamed'});
+  await editService({title:'Renamed'});
   as('alice');
   await checkDelta(0,()=>post(intent,409));
   as('owner');
-  await post({...service,active:false});
+  await editService({active:false});
   as('alice');
   await checkDelta(0,()=>post(intent,400));
 

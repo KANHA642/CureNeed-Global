@@ -29,6 +29,13 @@
       "when": 1797206400000,
       "tag": "0003_crm_revisions",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797210000000,
+      "tag": "0004_catalogue_integrity",
+      "breakpoints": true
     }
   ]
 }

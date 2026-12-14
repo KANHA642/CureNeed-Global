@@ -37,10 +37,13 @@ as('alice');await post({action:'quoteDecision',expectedAccountId:'alice',expecte
 const fd=new FormData();fd.append('projectId',p.id);fd.append('file',new File(['test document'],'brief.txt',{type:'text/plain'}));let up=await upload.POST(new Request('https://test.local/api/files',{method:'POST',headers:{origin:'https://test.local'},body:fd}));assert.equal(up.status,200);d=(await get()).data;const fileId=d.files[0].id;
 as('bob');assert.equal((await download.GET(new Request('https://test.local/api/files/'+fileId),{params:Promise.resolve({id:fileId})})).status,404);
 as('alice');assert.equal((await download.GET(new Request('https://test.local/api/files/'+fileId),{params:Promise.resolve({id:fileId})})).status,200);
-as('owner');await post({action:'milestone',expectedAccountId:'owner',operationKey:crypto.randomUUID(),projectId:p.id,title:'Requirements agreed',due:'2026-10-20'});await post({action:'recordPayment',id:inv.id,reference:'BANK-VERIFIED-TEST'});await post({action:'starterCourse'});
-as('alice');await post({action:'enroll',id:'digital-project-foundations'});const ls=(await post({action:'lessons',id:'digital-project-foundations'})).lessons;assert.equal(ls.length,3);await post({action:'progress',id:ls[0].id});assert.equal((await get()).data.enrollments[0].certificate,null);for(const l of ls)await post({action:'progress',id:l.id});assert.ok((await get()).data.enrollments[0].certificate);
-as('owner');const paid=await post({action:'course',title:'Paid training',description:'A test paid learning programme.',category:'Technology',level:'Beginner',amount:2500,currency:'USD',published:false});await post({action:'lesson',courseId:paid.id,title:'First lesson',content:'A complete example lesson with practical learning content.',position:1});await post({action:'course',id:paid.id,title:'Paid training',description:'A test paid learning programme.',category:'Technology',level:'Beginner',amount:2500,currency:'USD',published:true});
-as('alice');await post({action:'enroll',id:paid.id});await post({action:'lessons',id:paid.id},403);const paidInvoice=(await get()).data.invoices.find(i=>i.course_id===paid.id);
+const {testFoundation}=await import('./catalogue.mjs');
+await testFoundation({sql,bindings:globalThis.__testEnv,as,post,scope,identities,
+  send:body=>platform.POST(new Request('https://test.local/api/platform',{method:'POST',headers:{origin:'https://test.local','Content-Type':'application/json'},body:JSON.stringify(body)}))});
+as('owner');await post({action:'milestone',expectedAccountId:'owner',operationKey:crypto.randomUUID(),projectId:p.id,title:'Requirements agreed',due:'2026-10-20'});await post({action:'recordPayment',id:inv.id,reference:'BANK-VERIFIED-TEST'});await post({action:'starterCourse',expectedAccountId:'owner'});
+as('alice');await post({action:'enroll',expectedAccountId:'alice',expectedRevision:2,amount:0,currency:'INR',id:'digital-project-foundations'});const ls=(await post({action:'lessons',id:'digital-project-foundations'})).lessons;assert.equal(ls.length,3);await post({action:'progress',id:ls[0].id});assert.equal((await get()).data.enrollments[0].certificate,null);for(const l of ls)await post({action:'progress',id:l.id});assert.ok((await get()).data.enrollments[0].certificate);
+as('owner');const paid=await post({action:'course',expectedAccountId:'owner',operationKey:crypto.randomUUID(),title:'Paid training',description:'A test paid learning programme.',category:'Technology',level:'Beginner',amount:2500,currency:'USD',published:false});await post({action:'lesson',expectedAccountId:'owner',operationKey:crypto.randomUUID(),courseId:paid.id,title:'First lesson',content:'A complete example lesson with practical learning content.',position:1});await post({action:'course',expectedAccountId:'owner',expectedRevision:0,id:paid.id,title:'Paid training',description:'A test paid learning programme.',category:'Technology',level:'Beginner',amount:2500,currency:'USD',published:true});
+as('alice');await post({action:'enroll',expectedAccountId:'alice',expectedRevision:1,amount:2500,currency:'USD',id:paid.id});await post({action:'lessons',id:paid.id},403);const paidInvoice=(await get()).data.invoices.find(i=>i.course_id===paid.id);
 as('owner');await post({action:'recordPayment',id:paidInvoice.id,reference:'OFFLINE-VERIFIED-TEST'});
 as('alice');assert.equal((await post({action:'lessons',id:paid.id})).lessons.length,1);await post({action:'ticket',subject:'Delivery question',body:'When can we review the first milestone?'});const ticket=(await get()).data.tickets[0];
 as('bob');await post({action:'reply',id:ticket.id,body:'Not my ticket'},404);
@@ -76,9 +79,9 @@ assert.match(sql.prepare('SELECT description FROM requests WHERE id=?').get(firs
 await post({...brief,title:'Changed after successful submission'},409);
 await post({...brief,engagement:'invalid'},400);
 as('bob');assert.notEqual((await post(brief)).id,first.id);
-as('owner');await post({action:'service',id:'market-research',title:'Market & business research',category:'Research & Insights',description:'Structured market research with clear recommendations.',active:false});
+as('owner');await post({action:'service',expectedAccountId:'owner',expectedRevision:0,id:'market-research',title:'Market & business research',category:'Research & Insights',description:'Structured market research with clear recommendations.',active:false});
 as('alice');await post({...brief,requestKey:'another-draft-key-123456'},400);
-as('owner');await post({action:'service',id:'market-research',title:'Market & business research',category:'Research & Insights',description:'Structured market research with clear recommendations.',active:true});
+as('owner');await post({action:'service',expectedAccountId:'owner',expectedRevision:1,id:'market-research',title:'Market & business research',category:'Research & Insights',description:'Structured market research with clear recommendations.',active:true});
 const {decodeDraft}=await import('../'+dir+'/draft.js');
 const {safeReturnPath}=await import('../'+dir+'/returnPath.js');
 const draft={...brief,service:'market-research',updatedAt:Date.now()};
@@ -397,4 +400,7 @@ await testRecovery({
   lookup: body => requestApi.POST(localPost(JSON.stringify(body))),
   send: body => platform.POST(localPost(JSON.stringify(body))),
 });
+const {testCatalogue} = await import('./catalogue.mjs');
+await testCatalogue({sql,bindings,as,post,createWorkspace,scope,identities,get,
+  send: body => platform.POST(localPost(JSON.stringify(body)))});
 sql.close();rmSync(dir,{recursive:true,force:true});
