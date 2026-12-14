@@ -1,3 +1,4 @@
+import { transition } from '@/lib/crm-transition';
 import { hasEnquiryContent, hasUnpairedSurrogate } from '@/lib/enquiry-spam';
 import { limitAction, limitNetwork, limitUser } from '@/lib/rate-limit';
 import { readJsonObject } from '@/lib/request-body';
@@ -48,7 +49,13 @@ async function creationId(action: AdminCreation, parent: string) {
  return operationId(u.id,action,parent,key);
 }
 switch(b.action){
-case 'profile': {await run('UPDATE users SET name=?,company=?,phone=?,role=? WHERE id=?',text(b.name,100),text(b.company||'',150,0),text(b.phone||'',40,0),u.role==='admin'?'admin':choice(b.role,['client','student']),u.id);break;}
+case 'quote':
+case 'reviewRequest':
+case 'quoteDecision':
+case 'project':
+case 'userRole':
+case 'profile':
+ return await transition(u,b);
 case 'request': {
  // A previous dialog must not submit under a replacement session.
  if (b.expectedAccountId !== undefined && b.expectedAccountId !== u.id) {
@@ -89,10 +96,6 @@ case 'request': {
  if(stored.user_id!==u.id||stored.service!==service.title||stored.title!==title||stored.description!==description||stored.budget!==budget)throw new AppError('This brief was already submitted with different details. Check your workspace before starting a new request.',409);
  return json({ok:true,id:i});
 }
-case 'quote': {admin(u);const r=await owned('requests',id(),u);if(['accepted','declined','cancelled'].includes(r.status))throw new AppError('This request is closed.');const value=amount(b.amount);if(value===0)throw new AppError('Quotation amount must be greater than zero.');await db().batch([stmt('UPDATE requests SET amount=?,currency=?,quote=?,status=? WHERE id=?',value,currency(),text(b.quote,5000,10),'quoted',r.id),auditStatement(u,'Quotation issued',r.id)]);break;}
-case 'reviewRequest':{admin(u);const r=await owned('requests',id(),u);if(r.status!=='new')throw new AppError('Only new requests can be marked under review.');await db().batch([stmt("UPDATE requests SET status='reviewing' WHERE id=?",r.id),auditStatement(u,'Request under review',r.id)]);break;}
-case 'quoteDecision':{const r=await owned('requests',id(),u);if(r.user_id!==u.id)throw new AppError('Only the client can decide on a quotation.',403);const decision=choice(b.decision,['accepted','declined']);if(r.status==='accepted'&&decision==='accepted')return json({ok:true});if(r.status!=='quoted')throw new AppError('This quotation is no longer awaiting a decision.');const batch=[stmt('UPDATE requests SET status=? WHERE id=? AND status=?',decision,r.id,'quoted')];if(decision==='accepted'){const p='project-'+r.id;batch.push(stmt('INSERT OR IGNORE INTO projects (id,request_id,user_id,title,created) SELECT ?,id,user_id,title,? FROM requests WHERE id=? AND status=?',p,now(),r.id,'accepted'),stmt('INSERT OR IGNORE INTO invoices (id,user_id,project_id,description,amount,currency,created) SELECT ?,user_id,?,title,amount,currency,? FROM requests WHERE id=? AND status=?','invoice-'+r.id,p,now(),r.id,'accepted'));}batch.push(auditStatement(u,'Quote '+decision,r.id));await db().batch(batch);break;}
-case 'project': {admin(u);const p=await owned('projects',id(),u);await db().batch([stmt('UPDATE projects SET status=?,due=?,notes=? WHERE id=?',choice(b.status,['planning','in_progress','review','completed','on_hold']),date(b.due),text(b.notes||'',5000,0),p.id),auditStatement(u,'Project updated',p.id)]);break;}
 case 'milestone': {
  admin(u);
  const project=await owned('projects',text(b.projectId,100),u);
@@ -137,7 +140,6 @@ case 'reply': {
  return json({ok:true,id:reply});
 }
 case 'ticketStatus':{const t=await owned('tickets',id(),u);await run('UPDATE tickets SET status=? WHERE id=?',choice(b.status,['open','closed']),t.id);break;}
-case 'userRole':{admin(u);const target=await one('SELECT * FROM users WHERE id=?',id());if(!target)throw new AppError('User not found.',404);if(target.role==='admin')throw new AppError('Owner permissions cannot be changed here.');await db().batch([stmt('UPDATE users SET role=? WHERE id=?',choice(b.role,['client','student']),target.id),auditStatement(u,'User role updated',target.id)]);break;}
 case 'starterCourse':{admin(u);const c='digital-project-foundations';await db().batch([stmt('INSERT OR IGNORE INTO courses (id,title,description,category,level,amount,currency,published,created) VALUES (?,?,?,?,?,?,?,?,?)',c,'Planning your first digital project','A practical, text-based introduction to defining goals, writing requirements and preparing a useful project brief.','Technology','Beginner',0,'INR',1,now()),stmt('INSERT OR IGNORE INTO lessons (id,course_id,title,content,position) VALUES (?,?,?,?,?)','foundation-goals',c,'Define the problem before the solution','Start with a person and a problem. Identify who will use your product, what they need to accomplish, and where the current process fails.\n\nA useful goal is measurable. Instead of “we need a better website”, write “help visitors understand our services and submit a complete enquiry in under three minutes.”\n\nExercise: Write a problem statement in this format: [Audience] needs to [task] because [reason]. Then list one way you will know the problem is solved.',1),stmt('INSERT OR IGNORE INTO lessons (id,course_id,title,content,position) VALUES (?,?,?,?,?)','foundation-scope',c,'Turn goals into a realistic scope','Separate essential workflows from optional improvements. A workflow has a starting point, an action and an outcome. For an enquiry portal, this might be: visitor selects a service, submits requirements, and receives a tracking reference.\n\nDocument acceptance criteria. For example: required fields are validated, the request is saved, the client can view its status, and only authorised staff can update the quotation.\n\nExercise: Choose three essential workflows. Write the outcome and acceptance criteria for each. Leave optional features in a later-release list.',2),stmt('INSERT OR IGNORE INTO lessons (id,course_id,title,content,position) VALUES (?,?,?,?,?)','foundation-launch',c,'Prepare for a responsible launch','A launch checklist should cover content, access control, responsive behaviour, data recovery and support. Test using separate client and administrator accounts. Confirm that one client cannot read another client’s records.\n\nDecide who owns updates, who responds to enquiries and how issues are reported. Do not enable real payments until provider configuration and payment verification have been tested.\n\nExercise: Write a one-page brief containing your audience, goal, three workflows, success criteria and launch responsibilities. Use this brief in your first project discussion.',3),auditStatement(u,'Foundation course published',c)]);break;}
 default:throw new AppError('Unknown action.');}
 return json({ok:true});}catch(e){return fail(e);}}

@@ -11,7 +11,7 @@ const require=createRequire(import.meta.url);
 const esbuild=require(require.resolve('esbuild',{paths:[path.dirname(require.resolve('vite/package.json'))]}));
 const sql=new DatabaseSync(':memory:');sql.exec('PRAGMA foreign_keys=ON');
 for(const f of readdirSync('drizzle').filter(f=>f.endsWith('.sql')).sort())sql.exec(readFileSync('drizzle/'+f,'utf8'));
-const statement=(query,args=[])=>({bind(...a){return statement(query,a)},async first(){return sql.prepare(query).get(...args)||null},async all(){return {results:sql.prepare(query).all(...args)}},async run(){return sql.prepare(query).run(...args)}});
+const statement=(query,args=[])=>({bind(...a){return statement(query,a)},async first(){return sql.prepare(query).get(...args)||null},async all(){return {results:sql.prepare(query).all(...args)}},async run(){const meta=sql.prepare(query).run(...args);return {...meta,meta}}});
 const blobs=new Map();
 globalThis.__testEnv={DB:{prepare:statement,async batch(stmts){sql.exec('BEGIN');try{const out=[];for(const s of stmts)out.push(await s.run());sql.exec('COMMIT');return out}catch(e){sql.exec('ROLLBACK');throw e}}},BUCKET:{async put(k,v){blobs.set(k,v)},async get(k){return blobs.has(k)?{body:blobs.get(k)}:null},async delete(k){blobs.delete(k)}}};
 globalThis.__identity=null;
@@ -29,11 +29,11 @@ const as=n=>{globalThis.__identity=identities[n]||null};
 async function post(body,status=200,origin='https://test.local'){const r=await platform.POST(new Request('https://test.local/api/platform',{method:'POST',headers:{origin,'Content-Type':'application/json'},body:JSON.stringify(body)}));const d=await r.json();assert.equal(r.status,status,JSON.stringify(d));return d;}
 async function get(){const r=await platform.GET(new Request('https://test.local/api/platform'));return {status:r.status,data:await r.json()};}
 as('nobody');assert.equal((await get()).status,401);
-as('alice');assert.equal((await get()).data.user.role,'client');await post({action:'profile',name:'Alice',role:'admin'},400);await post({action:'starterCourse'},403);await post({action:'ticket',subject:'bad origin',body:'blocked cross site request'},403,'https://evil.test');
+as('alice');assert.equal((await get()).data.user.role,'client');await post({action:'profile',expectedAccountId:'alice',expectedRevision:0,name:'Alice',role:'admin'},400);await post({action:'starterCourse'},403);await post({action:'ticket',subject:'bad origin',body:'blocked cross site request'},403,'https://evil.test');
 const r=await post({action:'request',service:'website',title:'Client portal',description:'A secure portal for our customers.',budget:'Discuss'});
-as('bob');assert.equal((await get()).data.requests.length,0);await post({action:'quoteDecision',id:r.id,decision:'accepted'},404);
-as('owner');assert.equal((await get()).data.user.role,'admin');await post({action:'quote',id:r.id,amount:100000,currency:'INR',quote:'Deliver a portal with agreed customer workflows.'});
-as('alice');await post({action:'quoteDecision',id:r.id,decision:'accepted'});await post({action:'quoteDecision',id:r.id,decision:'accepted'});let d=(await get()).data;assert.equal(d.projects.length,1);assert.equal(d.invoices.length,1);const p=d.projects[0];const inv=d.invoices[0];await post({action:'recordPayment',id:inv.id,reference:'fake-transfer'},403);
+as('bob');assert.equal((await get()).data.requests.length,0);await post({action:'quoteDecision',expectedAccountId:'alice',expectedRevision:1,id:r.id,decision:'accepted'},404);
+as('owner');assert.equal((await get()).data.user.role,'admin');await post({action:'quote',expectedAccountId:'owner',expectedRevision:0,id:r.id,amount:100000,currency:'INR',quote:'Deliver a portal with agreed customer workflows.'});
+as('alice');await post({action:'quoteDecision',expectedAccountId:'alice',expectedRevision:1,id:r.id,decision:'accepted'});await post({action:'quoteDecision',expectedAccountId:'alice',expectedRevision:1,id:r.id,decision:'accepted'});let d=(await get()).data;assert.equal(d.projects.length,1);assert.equal(d.invoices.length,1);const p=d.projects[0];const inv=d.invoices[0];await post({action:'recordPayment',id:inv.id,reference:'fake-transfer'},403);
 const fd=new FormData();fd.append('projectId',p.id);fd.append('file',new File(['test document'],'brief.txt',{type:'text/plain'}));let up=await upload.POST(new Request('https://test.local/api/files',{method:'POST',headers:{origin:'https://test.local'},body:fd}));assert.equal(up.status,200);d=(await get()).data;const fileId=d.files[0].id;
 as('bob');assert.equal((await download.GET(new Request('https://test.local/api/files/'+fileId),{params:Promise.resolve({id:fileId})})).status,404);
 as('alice');assert.equal((await download.GET(new Request('https://test.local/api/files/'+fileId),{params:Promise.resolve({id:fileId})})).status,200);
@@ -48,7 +48,7 @@ as('owner');await post({action:'reply',expectedAccountId:'owner',operationKey:cr
 as('alice');assert.equal((await get()).data.replies.length,2);assert.equal((await get()).data.invoices.find(i=>i.id===inv.id).status,'paid');
 console.log('PASS: authentication, admin protection, origin checks, tenant isolation, quote acceptance idempotency, private files, milestones, manual payment, free/paid enrolment, lesson progress, certificate completion and support replies.');
 const checkout=await import('../'+dir+'/checkout.js');const webhook=await import('../'+dir+'/webhook.js');
-as('alice');const order=await post({action:'request',service:'software',title:'Online payment test',description:'Test checkout verification without real funds.'});as('owner');await post({action:'quote',id:order.id,amount:12345,currency:'USD',quote:'A clearly scoped example software project.'});as('alice');await post({action:'quoteDecision',id:order.id,decision:'accepted'});const online=(await get()).data.invoices.find(i=>i.project_id==='project-'+order.id);
+as('alice');const order=await post({action:'request',service:'software',title:'Online payment test',description:'Test checkout verification without real funds.'});as('owner');await post({action:'quote',expectedAccountId:'owner',expectedRevision:0,id:order.id,amount:12345,currency:'USD',quote:'A clearly scoped example software project.'});as('alice');await post({action:'quoteDecision',expectedAccountId:'alice',expectedRevision:1,id:order.id,decision:'accepted'});const online=(await get()).data.invoices.find(i=>i.project_id==='project-'+order.id);
 globalThis.__testEnv.APP_ORIGIN='https://test.local';globalThis.__testEnv.STRIPE_SECRET_KEY='test-placeholder';globalThis.__testEnv.STRIPE_WEBHOOK_SECRET='whsec_test_placeholder';globalThis.__testEnv.PAYMENTS_ENABLED='true';
 const realFetch=globalThis.fetch;globalThis.fetch=async()=>Response.json({id:'cs_test_mock',url:'https://checkout.stripe.com/c/pay/cs_test_mock',expires_at:Math.floor(Date.now()/1000)+1800});
 const checkoutRequest=()=>new Request('https://test.local/api/checkout',{method:'POST',headers:{origin:'https://test.local','Content-Type':'application/json'},body:JSON.stringify({id:online.id})});assert.equal((await checkout.POST(checkoutRequest())).status,200);globalThis.fetch=realFetch;
@@ -380,6 +380,9 @@ await testAdminActions({
   sql, bindings, as, post, createWorkspace, projectId:p.id, ticketId:ticket.id,
   send: body => platform.POST(localPost(JSON.stringify(body))),
 });
+const {testCRM} = await import('./crm.mjs');
+await testCRM({sql, bindings, as, post, createWorkspace, scope, identities,
+  send: body => platform.POST(localPost(JSON.stringify(body)))});
 const {testEnquiries} = await import('./enquiry-spam.mjs');
 await testEnquiries({
   bindings, sql, post, as, assertRetry, createWorkspace,
