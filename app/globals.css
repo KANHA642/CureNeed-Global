@@ -1999,3 +1999,30 @@ small,
         font-size: 14px;
     }
 }
+
+/* Workspace hierarchy and compact-screen reading */
+.workspace-main { min-width:0; font-variant-numeric:tabular-nums }
+.workspace-heading h1 { font-size:clamp(27px,3vw,42px); line-height:1.12; letter-spacing:-.045em; overflow-wrap:anywhere }
+.workspace-main .welcome-banner {
+    background:radial-gradient(ellipse at top right,#27584a,transparent 70%),#0b1d28;
+    gap:24px;
+}
+.welcome-banner h2 { font-size:clamp(24px,2.5vw,36px); line-height:1.15; text-wrap:balance }
+.workspace-main .surface { border-color:#dce5df; box-shadow:0 4px 16px #112b2410; min-width:0 }
+.workspace-main .stat { border-top:3px solid #7ca48a }
+.workspace-main .stat .row span { color:#435964 }
+.workspace-main .stat:hover { border-color:#53795f }
+.workspace-main .status { font-size:12px; font-weight:600; padding:5px 10px; line-height:1.35 }
+.workspace-main [data-slot=table-head] { color:#365346; background:#edf3ed; font-size:13px; font-weight:600 }
+.workspace-main [data-slot=table-container] { max-width:100%; overflow-x:auto; overscroll-behavior-inline:contain }
+.workspace-main [data-slot=table-cell] { vertical-align:middle; line-height:1.55 }
+.workspace-main :is(.panel,.card-body,.lesson-body) { overflow-wrap:anywhere }
+.portal-sidebar [data-sidebar=menu-button] { min-height:42px }
+@media(max-width:767px) {
+    .workspace-main .welcome-banner { padding:24px 20px }
+    .workspace-main .button-row,.workspace-main .admin-tabs { flex-wrap:wrap }
+    .workspace-main .stat { padding:15px 12px }
+    .workspace-main .stat>strong { font-size:28px }
+    .workspace-main [data-slot=table-cell] { padding:14px 10px }
+    .workspace-main .btn { min-height:42px }
+}

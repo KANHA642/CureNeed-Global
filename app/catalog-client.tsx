@@ -1,3 +1,77 @@
 'use client';
-import {useEffect,useState} from 'react';import {Tabs,TabsList,TabsTrigger} from '@/components/ui/tabs';import {Skeleton} from '@/components/ui/skeleton';import {BookOpen,Code2,BriefcaseBusiness,GraduationCap,Search} from 'lucide-react';
-export default function Catalog({kind}:{kind:'services'|'courses'}){const [data,setData]=useState<any>(null),[error,setError]=useState(''),[category,setCategory]=useState('All'),[q,setQ]=useState('');function load(){setError('');fetch('/api/platform?view=catalog').then(r=>r.json()).then((d:any)=>d.error?setError(d.error):setData(d)).catch(()=>setError('Could not load the catalogue. Please retry.'));}useEffect(()=>{load();const cat=new URLSearchParams(location.search).get('category');if(cat&&['Technology','Business','Education'].includes(cat))setCategory(cat)},[]);const rows=data?.[kind]?.filter((r:any)=>(category==='All'||r.category===category)&&(r.title+' '+r.description).toLowerCase().includes(q.toLowerCase()))||[];return <main id="main-content" className="public-section catalog-page"><div className="page-heading"><span className="eyebrow">{kind==='services'?'EXPERTISE THAT MOVES YOU FORWARD':'THE CURENEED ACADEMY'}</span><h1>{kind==='services'?'What’s your next move?':'Make room for your next skill.'}</h1><p>{kind==='services'?'Choose a service and tell us what you want to achieve. We’ll shape a quotation around your requirements.':'Practical courses, focused lessons and a learning journey you can follow at your own pace.'}</p></div><div className="filter-bar"><Tabs value={category} onValueChange={setCategory}><TabsList>{['All','Technology','Business','Education'].map(c=><TabsTrigger key={c} value={c}>{c}</TabsTrigger>)}</TabsList></Tabs><label className="search"><Search size={17}/><input aria-label="Search catalogue" placeholder="Search by keyword" value={q} onChange={e=>setQ(e.target.value)}/></label></div>{error?<div className="surface error-box" role="alert">{error}<button className="btn dark" onClick={load}>Retry</button></div>:!data?<div className="grid3">{[1,2,3].map(i=><Skeleton className="h-64 rounded-xl" key={i}/>)}</div>:rows.length?<div className="grid3">{rows.map((s:any)=>{const Icon=kind==='courses'?BookOpen:s.category==='Technology'?Code2:s.category==='Business'?BriefcaseBusiness:GraduationCap;return <article className="catalog-card surface" key={s.id}><div className={'catalog-art '+s.category.toLowerCase()}><Icon size={44}/><span>{s.category}</span></div><div className="card-body"><span className="eyebrow">{kind==='courses'?s.level:'CUSTOM QUOTATION'}</span><h2>{s.title}</h2><p>{s.description}</p>{kind==='courses'&&<div className="card-meta"><span>{s.lesson_count} lessons</span><strong>{s.amount?new Intl.NumberFormat('en',{style:'currency',currency:s.currency}).format(s.amount/100):'Free'}</strong></div>}<a className="btn dark full" href={'/portal?view='+(kind==='services'?'requests&service=':'learning&course=')+encodeURIComponent(s.id)}>{kind==='services'?'Request a quotation':'View course'}</a></div></article>})}</div>:<div className="empty-state surface"><BookOpen/><h2>{kind==='courses'?'No courses to show yet':'No matching services'}</h2><p>{kind==='courses'?'Published courses will appear here. Contact us to discuss a training programme.':'Try a different category or search term.'}</p><a className="btn dark" href="https://wa.me/916306927550" target="_blank" rel="noopener noreferrer">Discuss your requirements</a></div>}</main>}
+
+import { useEffect, useState } from 'react';
+import { ArrowUpRight, BookOpen, Search } from 'lucide-react';
+import { Skeleton } from '@/components/ui/skeleton';
+
+type Course = {
+  id: string; title: string; category: string; level: string; description: string;
+  lesson_count: number; amount: number; currency: string;
+};
+
+export default function AcademyCatalog() {
+  const [courses, setCourses] = useState<Course[] | null>(null);
+  const [error, setError] = useState('');
+  const [category, setCategory] = useState('');
+  const [query, setQuery] = useState('');
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const response = await fetch('/api/platform?view=catalog', { signal: controller.signal });
+        const data = await response.json() as { courses?: Course[]; error?: string };
+        if (!response.ok || !Array.isArray(data.courses)) throw new Error(data.error || 'Courses unavailable.');
+        const rows: Course[] = data.courses;
+        const initial = new URLSearchParams(location.search).get('category');
+        if (initial && rows.some(row => row.category === initial)) setCategory(initial);
+        setCourses(rows);
+      } catch (e) {
+        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Could not load courses.');
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [attempt]);
+
+  const categories = [...new Set(courses?.map(course => course.category))];
+  const rows = courses?.filter(course => (!category || category === course.category) &&
+    [course.title, course.description, course.category].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+
+  return <main id="main-content" className="section-shell academy">
+    <header className="public-page-heading">
+      <span className="eyebrow">CURENEED ACADEMY</span>
+      <h1>Learn at your pace.<br/><span className="soft-text">Practise as you go.</span></h1>
+      <p>Choose a course, work through short lessons and track your progress in My learning. Sign in to enrol and return to your lessons.</p>
+    </header>
+    <div className="service-tools">
+      <div className="category-buttons" role="group" aria-label="Filter courses">
+        {['', ...categories].map(c => <button key={c} aria-pressed={category === c}
+          onClick={() => setCategory(c)}>{c || 'All courses'}</button>)}
+      </div>
+      <label className="search"><Search size={17}/><input type="search" aria-label="Search courses"
+        placeholder="Find a course" value={query} onChange={e => setQuery(e.target.value)}/></label>
+    </div>
+    {error ? <div className="surface error-box" role="alert">{error}
+      <button className="btn dark" onClick={() => {setError(''); setAttempt(n => n + 1);}}>Retry</button>
+    </div> : !rows ? <Skeleton className="h-64 rounded-xl" aria-label="Loading courses"/> :
+      rows.length ? <div className="studio-grid">{rows.map(course =>
+        <article className="catalog-card" key={course.id}>
+          <div className="catalog-art"><BookOpen size={36} aria-hidden/><span>{course.category}</span></div>
+          <div className="card-body">
+            <span className="eyebrow">{course.level}</span>
+            <h2>{course.title}</h2><p>{course.description}</p>
+            <div className="card-meta"><span>{course.lesson_count} {course.lesson_count === 1 ? 'lesson' : 'lessons'}</span>
+              <strong>{course.amount ? new Intl.NumberFormat('en', {style:'currency',currency:course.currency}).format(course.amount / 100) : 'Free'}</strong>
+            </div>
+            <a className="btn dark full" href={'/portal?view=learning&course=' + encodeURIComponent(course.id)}>View course <ArrowUpRight size={17}/></a>
+          </div>
+        </article>
+      )}</div> : <div className="catalog-status" role="status">
+        {courses?.length ? <><h2>No matching courses</h2><button className="btn dark"
+          onClick={() => {setCategory(''); setQuery('');}}>Clear filters</button></> :
+          <><h2>New courses are in preparation.</h2><a className="text-link" href="/contact">Ask about training ↗</a></>}
+      </div>}
+  </main>;
+}
