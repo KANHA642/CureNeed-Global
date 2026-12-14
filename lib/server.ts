@@ -15,8 +15,8 @@ export function requireEffect(token:string, condition:string, ...args:unknown[])
 export const uid=()=>crypto.randomUUID();
 export const now=()=>new Date().toISOString();
 // Bootstrap is restricted to the verified Site owner's identity, never the first visitor.
-const OWNER_EMAIL='kanhaiya.25161119@kiet.edu';
-export async function user(){const identity=await getChatGPTUser();if(!identity)throw new AppError('Please sign in to continue.',401);await run('INSERT OR IGNORE INTO users (id,email,name,role,created) VALUES (?,?,?,?,?)',identity.userId,identity.email,identity.fullName||identity.email,identity.email.toLowerCase()===OWNER_EMAIL?'admin':'client',now());const u=await one('SELECT * FROM users WHERE id=?',identity.userId);if(!u)throw new AppError('Account could not be loaded.',503);return u;}
+
+export async function user(){const identity=await getChatGPTUser();if(!identity)throw new AppError('Please sign in to continue.',401);await run('INSERT OR IGNORE INTO users (id,email,name,role,created) VALUES (?,?,?,?,?)',identity.userId,identity.email,identity.fullName||identity.email,env.OWNER_EMAIL && identity.email.toLowerCase()===env.OWNER_EMAIL.trim().toLowerCase()?'admin':'client',now());const u=await one('SELECT * FROM users WHERE id=?',identity.userId);if(!u)throw new AppError('Account could not be loaded.',503);return u;}
 export function admin(u:any){if(u.role!=='admin')throw new AppError('Administrator access is required.',403);}
 export async function owned(table:'projects'|'requests'|'tickets'|'invoices',id:string,u:any){const r=await one(`SELECT * FROM ${table} WHERE id=?`,id);if(!r||(r.user_id!==u.id&&u.role!=='admin'))throw new AppError('Record not found.',404);return r;}
 export function text(v:any,max=5000,min=1){if(typeof v!=='string'||v.trim().length<min||v.length>max)throw new AppError(`Enter valid text (${min}–${max} characters).`);return v.trim();}

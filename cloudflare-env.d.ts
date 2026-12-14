@@ -5,6 +5,8 @@ declare namespace Cloudflare {
     RATE_LIMIT_ENABLED?: string;
     RATE_LIMIT_TRUST_CF?: string;
     RATE_LIMIT_HMAC_SECRET?: string;
+    OWNER_EMAIL?: string;
+    ACADEMIC_DEMO?: string;
     DB?: D1Database;
     STRIPE_SECRET_KEY?: string;
     STRIPE_WEBHOOK_SECRET?: string;

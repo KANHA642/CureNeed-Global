@@ -70,3 +70,9 @@ node_modules-backup*/
 *.sqlite-shm
 *.sqlite3-wal
 *.sqlite3-shm
+
+# Private verification exports and disposable preview tools
+/CureNeed-Verification-Evidence/
+/verification-evidence/
+/cnpreview*/
+/*.sql.gz

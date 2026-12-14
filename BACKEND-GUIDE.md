@@ -46,7 +46,7 @@ Paid courses remain locked until a verified payment is recorded. Certificates ar
 
 ## Admin workflow
 
-The verified Site owner's email (`kanhaiya.25161119@kiet.edu`) bootstraps the admin role on first sign-in. This is a server-side allowlist; visitors cannot submit their own admin role. Regular users can select client/student. The display/contact email is `cureneedglobal@gmail.com`; this does not automatically grant administrator access.
+Google sign-in creates a client. Existing roles are stored in D1. The fallback insert in lib/server.ts checks the server-only OWNER_EMAIL setting only for a missing account. It never promotes an existing account. Leave this unset for the hosted demo. Public business contact details grant no privileges.
 
 Admin can review enquiries, issue quotations, update projects/milestones, edit services, create courses and lessons, publish courses, review users, record externally verified payments and reply to support tickets. Important changes are stored in an audit log.
 

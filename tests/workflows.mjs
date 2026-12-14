@@ -13,7 +13,7 @@ const sql=new DatabaseSync(':memory:');sql.exec('PRAGMA foreign_keys=ON');
 for(const f of readdirSync('drizzle').filter(f=>f.endsWith('.sql')).sort())sql.exec(readFileSync('drizzle/'+f,'utf8'));
 const statement=(query,args=[])=>({bind(...a){return statement(query,a)},async first(){return sql.prepare(query).get(...args)||null},async all(){return {results:sql.prepare(query).all(...args)}},async run(){const meta=sql.prepare(query).run(...args);return {...meta,meta}}});
 const blobs=new Map();
-globalThis.__testEnv={DB:{prepare:statement,async batch(stmts){sql.exec('BEGIN');try{const out=[];for(const s of stmts)out.push(await s.run());sql.exec('COMMIT');return out}catch(e){sql.exec('ROLLBACK');throw e}}},BUCKET:{async put(k,v){blobs.set(k,v)},async get(k){return blobs.has(k)?{body:blobs.get(k)}:null},async delete(k){blobs.delete(k)}}};
+globalThis.__testEnv={OWNER_EMAIL:'owner@example.test',DB:{prepare:statement,async batch(stmts){sql.exec('BEGIN');try{const out=[];for(const s of stmts)out.push(await s.run());sql.exec('COMMIT');return out}catch(e){sql.exec('ROLLBACK');throw e}}},BUCKET:{async put(k,v){blobs.set(k,v)},async get(k){return blobs.has(k)?{body:blobs.get(k)}:null},async delete(k){blobs.delete(k)}}};
 globalThis.__identity=null;
 const scope = globalThis.__identityScope = new AsyncLocalStorage();
 assert.deepEqual(ratelimits, expectedBindings);
@@ -24,7 +24,7 @@ await esbuild.build({...options, entryPoints:{devChallenge:'app/api/auth/challen
   define: networkDefines({command:'serve',isPreview:false})});
 assert.equal(networkDefines({command:'serve',isPreview:true}).__CURENEED_DEV_SERVER__, 'false');
 const platform=await import('../'+dir+'/platform.js');const upload=await import('../'+dir+'/upload.js');const download=await import('../'+dir+'/download.js');
-const identities={owner:{userId:'owner',email:'kanhaiya.25161119@kiet.edu',fullName:'Kanhaiya Pal'},alice:{userId:'alice',email:'alice@example.test',fullName:'Alice Test'},bob:{userId:'bob',email:'bob@example.test',fullName:'Bob Test'}};
+const identities={owner:{userId:'owner',email:'owner@example.test',fullName:'Synthetic Owner'},alice:{userId:'alice',email:'alice@example.test',fullName:'Alice Test'},bob:{userId:'bob',email:'bob@example.test',fullName:'Bob Test'}};
 const as=n=>{globalThis.__identity=identities[n]||null};
 async function post(body,status=200,origin='https://test.local'){const r=await platform.POST(new Request('https://test.local/api/platform',{method:'POST',headers:{origin,'Content-Type':'application/json'},body:JSON.stringify(body)}));const d=await r.json();assert.equal(r.status,status,JSON.stringify(d));return d;}
 async function get(){const r=await platform.GET(new Request('https://test.local/api/platform'));return {status:r.status,data:await r.json()};}
